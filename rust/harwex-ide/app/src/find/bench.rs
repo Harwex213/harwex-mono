@@ -6,6 +6,12 @@
 //!
 //! The first pass over the tree is the coldest one this process can get (the OS page cache may
 //! still hold files from earlier runs); the later passes are warm.
+//!
+//! Knobs (task 128): `HARWEX_FIND_BENCH_THREADS` (search threads, default 4),
+//! `HARWEX_FIND_BENCH_POLICY` (the search threads' priority on macOS: `utility` as before task
+//! 128, `default-util` as now (QoS default -11), `utility-iopol`, `normal`), `HARWEX_FIND_BENCH_INDEX_ONLY`, `HARWEX_FIND_BENCH_UPDATE_ONLY`, `HARWEX_FIND_BENCH_CONTEND` (`normal` or
+//! `background`: full file index walks of the same tree run beside the search the whole time,
+//! as other projects' rebuilds did) with `HARWEX_FIND_BENCH_CONTEND_THREADS` (default 2).
 
 use std::path::PathBuf;
 use std::sync::atomic::AtomicBool;
@@ -34,7 +40,19 @@ fn bench_mono() {
     };
     let root = dunce::canonicalize(root).unwrap();
     // Leave the user's machine usable: the run takes at most 4 threads.
-    THREADS_OVERRIDE.store(4, std::sync::atomic::Ordering::Relaxed);
+    let env_num = |name: &str, default: usize| std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default);
+    THREADS_OVERRIDE.store(env_num("HARWEX_FIND_BENCH_THREADS", 4), std::sync::atomic::Ordering::Relaxed);
+    let policy = std::env::var("HARWEX_FIND_BENCH_POLICY").unwrap_or_else(|_| "default-util".into());
+    let code = match policy.as_str() {
+        "utility" => 1,
+        "default-util" => 2,
+        "utility-iopol" => 3,
+        "normal" => 4,
+        other => panic!("unknown HARWEX_FIND_BENCH_POLICY {other}"),
+    };
+    POLICY_OVERRIDE.store(code, std::sync::atomic::Ordering::Relaxed);
+    let contend = std::env::var("HARWEX_FIND_BENCH_CONTEND").ok();
+    println!("policy {policy}, search threads {}, contention {contend:?}", search_threads());
     let no = AtomicBool::new(false);
     let passes: usize = std::env::var("HARWEX_FIND_BENCH_PASSES").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     // The same list `search::build_file_list` makes, built here with the capped pool.
@@ -46,13 +64,48 @@ fn bench_mono() {
     let mut list = list.into_inner().unwrap();
     list.sort_unstable();
     println!("file list: {} files in {:.0} ms", list.len(), started.elapsed().as_secs_f64() * 1000.0);
+    if std::env::var_os("HARWEX_FIND_BENCH_UPDATE_ONLY").is_some() {
+        // An incremental index update of one folder: its entries leave, a walk puts them back,
+        // and the merge copies the whole list once.
+        let dir = root.join(&list[list.len() / 2]).parent().unwrap().to_path_buf();
+        for pass in 0..3 {
+            let started = Instant::now();
+            let changed = crate::search::apply_changes(&root, &list, std::slice::from_ref(&dir), &[]);
+            println!("index update of {} (pass {pass}): {:.1} ms, changed {}", dir.strip_prefix(&root).unwrap().display(), started.elapsed().as_secs_f64() * 1000.0, changed.is_some());
+        }
+        return;
+    }
     let walked = Targets::Walk { root: root.clone(), max_depth: None };
-    let targets = Targets::Index { root: root.clone(), files: std::sync::Arc::new(list), dir: root.clone() };
+    // Full index walks beside the search, one after another, until the search ends.
+    let done = AtomicBool::new(false);
+    let walks = std::sync::atomic::AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+    if let Some(kind) = contend.as_deref() {
+        let background = match kind {
+            "normal" => false,
+            "background" => true,
+            other => panic!("unknown HARWEX_FIND_BENCH_CONTEND {other}"),
+        };
+        let threads = env_num("HARWEX_FIND_BENCH_CONTEND_THREADS", 2);
+        let (root, done, walks) = (&root, &done, &walks);
+        scope.spawn(move || {
+            let stop = || done.load(std::sync::atomic::Ordering::Relaxed);
+            while !stop() {
+                if crate::search::build_file_list(root, &[], threads, background, &stop).is_some() {
+                    walks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                }
+            }
+        });
+    }
+    let targets = Targets::Index { root: root.clone(), files: std::sync::Arc::new(list).into(), dir: root.clone() };
     println!("| query | targets | pass | first hit ms | total ms | hits | files |");
     println!("|---|---|---|---|---|---|---|");
     let mut runs: Vec<(&str, &Targets, &str, Query, usize)> = Vec::new();
     let (name, q, cap) = cases().remove(0);
-    runs.push((name, &walked, "walk", q, cap));
+    // `HARWEX_FIND_BENCH_INDEX_ONLY=1`: skip the walk run.
+    if std::env::var_os("HARWEX_FIND_BENCH_INDEX_ONLY").is_none() {
+        runs.push((name, &walked, "walk", q, cap));
+    }
     // `HARWEX_FIND_BENCH_QUICK=1`: only the full read, walk against index.
     let quick = std::env::var_os("HARWEX_FIND_BENCH_QUICK").is_some();
     for (name, q, cap) in cases().into_iter().take(if quick { 1 } else { usize::MAX }) {
@@ -80,5 +133,10 @@ fn bench_mono() {
         let r = count_with(&targets, &Disk, &Query { text: "import".into(), ..Default::default() }, None, &[], &no).unwrap();
         let n: usize = r.iter().map(|(_, n)| n).sum();
         println!("| count \"import\" (Replace All) | index | {pass} | - | {:.0} | {n} | {} |", started.elapsed().as_secs_f64() * 1000.0, r.len());
+    }
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    if contend.is_some() {
+        println!("full index walks finished beside the search: {}", walks.load(std::sync::atomic::Ordering::Relaxed));
     }
 }

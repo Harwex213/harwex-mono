@@ -1,8 +1,10 @@
 //! Background file index and Search Everywhere (Shift Shift, Cmd+Shift+O).
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use egui::{text::LayoutJob, FontId, Key, Modal, RichText, ScrollArea, TextEdit, TextFormat};
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
@@ -12,81 +14,515 @@ use crate::state::AppState;
 use crate::theme;
 
 /// Every non-ignored file of the project, as `/`-separated paths relative to the root.
+///
+/// The open project walks the whole tree once (`rebuild_index`). After that a watcher batch only
+/// adds and removes its own paths (`update_index`, task 128): with agents churning files in many
+/// worktrees, a full walk per batch kept the disk busy all the time and starved Find in Files.
 #[derive(Default)]
 pub struct FileIndex {
     pub files: Arc<Vec<String>>,
+    /// A full walk is running or waits for its turn (`FULL_WALKS`). Find in Files walks the
+    /// disk meanwhile.
     pub building: bool,
-    /// A rebuild was asked for while one was running.
+    /// An incremental update is running. Find in Files reads the list it has.
+    updating: bool,
+    /// A full walk was asked for while one or an update was running.
     rebuild_queued: bool,
+    /// Changed paths that the next incremental update applies.
+    pending: HashSet<PathBuf>,
     pub build_ms: Option<f64>,
+    /// Full walks and incremental updates finished, for tests.
+    pub full_builds: u64,
+    pub updates: u64,
+    /// Workers hold a `Weak` of it: a closed workspace or another project stops their walk.
+    alive: Arc<()>,
+    /// The list the running update makes, for readers that must not miss its changes.
+    next: Option<Arc<Ready>>,
 }
 
-/// Every non-ignored file under `root`, minus the excluded folders in `skip`.
-pub fn build_file_list(root: &Path, skip: &[PathBuf]) -> Vec<String> {
+impl FileIndex {
+    /// A walk or an update is running; the list may still change.
+    pub fn busy(&self) -> bool {
+        self.building || self.updating
+    }
+
+    /// Changes of a background project wait for its activation (`catch_up`).
+    pub fn dirty(&self) -> bool {
+        self.rebuild_queued || !self.pending.is_empty()
+    }
+
+    /// The list for a reader on a worker. While an update runs, `IndexFiles::get` waits for it,
+    /// so a search started right after an activation sees the files created meanwhile.
+    pub fn snapshot(&self) -> IndexFiles {
+        IndexFiles { base: self.files.clone(), next: if self.updating { self.next.clone() } else { None } }
+    }
+}
+
+/// The result slot of one incremental update. The worker fills it before its result reaches
+/// the UI thread, so a waiting reader never depends on a frame.
+#[derive(Default)]
+pub struct Ready {
+    list: Mutex<Option<Arc<Vec<String>>>>,
+    filled: Condvar,
+}
+
+impl Ready {
+    fn fill(&self, list: Arc<Vec<String>>) {
+        let mut slot = crate::lang::lock(&self.list);
+        if slot.is_none() {
+            *slot = Some(list);
+        }
+        self.filled.notify_all();
+    }
+}
+
+/// Fills the slot with the old list when the update ends without one (a panic, a closed project).
+struct FillOnDrop(Arc<Ready>, Arc<Vec<String>>);
+
+impl Drop for FillOnDrop {
+    fn drop(&mut self) {
+        self.0.fill(self.1.clone());
+    }
+}
+
+/// The file index as a reader on a worker gets it (`FileIndex::snapshot`).
+#[derive(Clone)]
+pub struct IndexFiles {
+    base: Arc<Vec<String>>,
+    next: Option<Arc<Ready>>,
+}
+
+impl std::fmt::Debug for IndexFiles {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "IndexFiles({} files, update pending: {})", self.base.len(), self.next.is_some())
+    }
+}
+
+impl From<Arc<Vec<String>>> for IndexFiles {
+    fn from(base: Arc<Vec<String>>) -> IndexFiles {
+        IndexFiles { base, next: None }
+    }
+}
+
+impl IndexFiles {
+    /// The list, after the update that ran when the snapshot was taken. Blocking.
+    pub fn get(&self) -> Arc<Vec<String>> {
+        let Some(next) = &self.next else { return self.base.clone() };
+        let mut slot = crate::lang::lock(&next.list);
+        loop {
+            if let Some(list) = slot.as_ref() {
+                return list.clone();
+            }
+            slot = next.filled.wait(slot).unwrap_or_else(|e| e.into_inner());
+        }
+    }
+
+    /// Whether the list the snapshot started from is empty.
+    pub fn is_empty(&self) -> bool {
+        self.base.is_empty() && self.next.is_none()
+    }
+}
+
+/// More changed paths than this in one update: walk the whole tree instead.
+pub const UPDATE_CAP: usize = 5000;
+
+/// Every non-ignored file under `root`, minus the excluded folders in `skip`. `threads` walk in
+/// parallel; `background` throttles their CPU and disk (`find::Priority::Background`). `None`
+/// when `stop` said so before the walk ended.
+pub fn build_file_list(root: &Path, skip: &[PathBuf], threads: usize, background: bool, stop: &(dyn Fn() -> bool + Sync)) -> Option<Vec<String>> {
     let out = Mutex::new(Vec::with_capacity(16 * 1024));
+    let stopped = AtomicBool::new(false);
+    walk_files(root, skip, threads, background, &|rel| crate::lang::lock(&out).push(rel), &|| {
+        let s = stop();
+        if s {
+            stopped.store(true, Ordering::Relaxed);
+        }
+        s
+    });
+    if stopped.load(Ordering::Relaxed) {
+        return None;
+    }
+    let mut v = out.into_inner().unwrap_or_default();
+    v.sort_unstable();
+    Some(v)
+}
+
+/// The walk behind `build_file_list` and the folders of an update: `visit` gets each file under
+/// `dir`, relative to `root`. `dir` itself is never filtered; the caller checks it.
+fn walk_dir_files(root: &Path, dir: &Path, skip: &[PathBuf], visit: &(dyn Fn(String) + Sync)) {
+    let skip = skip.to_vec();
+    let walker = ignore::WalkBuilder::new(dir)
+        .hidden(false)
+        .filter_entry(move |e| e.file_name() != ".git" && !skip.iter().any(|s| e.path() == s))
+        .threads(1)
+        .build();
+    for e in walker.flatten() {
+        if e.file_type().is_some_and(|t| t.is_file()) {
+            if let Ok(rel) = e.path().strip_prefix(root) {
+                visit(rel.to_string_lossy().replace('\\', "/"));
+            }
+        }
+    }
+}
+
+fn walk_files(root: &Path, skip: &[PathBuf], threads: usize, background: bool, visit: &(dyn Fn(String) + Sync), stop: &(dyn Fn() -> bool + Sync)) {
     let skip = skip.to_vec();
     let walker = ignore::WalkBuilder::new(root)
         .hidden(false)
         .filter_entry(move |e| e.file_name() != ".git" && !skip.iter().any(|s| e.path() == s))
-        .threads(std::thread::available_parallelism().map_or(4, |n| n.get().min(8)))
+        .threads(threads)
         .build_parallel();
     walker.run(|| {
-        let out = &out;
         Box::new(move |entry| {
+            if background {
+                crate::find::set_priority(crate::find::Priority::Background);
+            }
+            if stop() {
+                return ignore::WalkState::Quit;
+            }
             if let Ok(e) = entry {
                 if e.file_type().is_some_and(|t| t.is_file()) {
                     if let Ok(rel) = e.path().strip_prefix(root) {
-                        let s = rel.to_string_lossy().replace('\\', "/");
-                        if let Ok(mut v) = out.lock() {
-                            v.push(s);
-                        }
+                        visit(rel.to_string_lossy().replace('\\', "/"));
                     }
                 }
             }
             ignore::WalkState::Continue
         })
     });
-    let mut v = out.into_inner().unwrap_or_default();
-    v.sort_unstable();
-    v
 }
 
+/// The threads of one full walk: as many as a search gets (half the cores, at most 8).
+fn walk_threads() -> usize {
+    crate::find::search_threads()
+}
+
+/// Lets one full walk run at a time over all projects of the process. The active project's walk
+/// goes first; a background project's walk that is running gives way to it (it stops and waits
+/// again), because the user may be waiting for the active one.
+struct WalkGate {
+    state: Mutex<GateState>,
+    freed: Condvar,
+}
+
+#[derive(Default)]
+struct GateState {
+    busy: bool,
+    /// Waiting walks in arrival order, with their workspace's `visible` flag.
+    waiting: Vec<(u64, Arc<AtomicBool>)>,
+    next_ticket: u64,
+}
+
+static FULL_WALKS: WalkGate = WalkGate { state: Mutex::new(GateState { busy: false, waiting: Vec::new(), next_ticket: 0 }), freed: Condvar::new() };
+
+/// Holds the gate until dropped.
+struct WalkTurn;
+
+impl Drop for WalkTurn {
+    fn drop(&mut self) {
+        crate::lang::lock(&FULL_WALKS.state).busy = false;
+        FULL_WALKS.freed.notify_all();
+    }
+}
+
+impl WalkGate {
+    /// Waits for the turn of a walk of a project with this `visible` flag. `None` when `gone`
+    /// says the walk is no longer wanted.
+    fn enter(&self, visible: &Arc<AtomicBool>, gone: &dyn Fn() -> bool) -> Option<WalkTurn> {
+        let mut st = crate::lang::lock(&self.state);
+        let ticket = st.next_ticket;
+        st.next_ticket += 1;
+        st.waiting.push((ticket, visible.clone()));
+        loop {
+            if gone() {
+                st.waiting.retain(|(t, _)| *t != ticket);
+                drop(st);
+                self.freed.notify_all();
+                return None;
+            }
+            // The first visible waiter, else the first one.
+            let next = st.waiting.iter().find(|(_, v)| v.load(Ordering::Relaxed)).or(st.waiting.first()).map(|(t, _)| *t);
+            if !st.busy && next == Some(ticket) {
+                st.waiting.retain(|(t, _)| *t != ticket);
+                st.busy = true;
+                return Some(WalkTurn);
+            }
+            // Visibility changes without a notify; look again now and then.
+            st = self.freed.wait_timeout(st, Duration::from_millis(200)).map_or_else(|e| e.into_inner().0, |r| r.0);
+        }
+    }
+
+    /// The active project waits for a walk.
+    fn visible_waiting(&self) -> bool {
+        crate::lang::lock(&self.state).waiting.iter().any(|(_, v)| v.load(Ordering::Relaxed))
+    }
+}
+
+/// Walks the whole tree again, after the gate gives this project its turn. Called when the
+/// project opens, when the excluded folders or a `.gitignore` change, and for a batch over
+/// `UPDATE_CAP` paths.
 pub fn rebuild_index(state: &mut AppState) {
     let Some(root) = state.ws.project.as_ref().map(|p| p.root.clone()) else { return };
-    if state.ws.index.building {
-        state.ws.index.rebuild_queued = true;
+    let visible_now = state.ws.visible.load(Ordering::Relaxed);
+    let index = &mut state.ws.index;
+    // A background project walks when it is activated (`catch_up`), not before: nothing reads
+    // its index meanwhile, and 13 open worktrees of a big repo would keep the disk busy.
+    if index.busy() || !visible_now {
+        index.rebuild_queued = true;
+        index.pending.clear();
         return;
     }
-    state.ws.index.building = true;
+    index.building = true;
+    // The walk reads the disk after these changes happened.
+    index.pending.clear();
+    let alive = Arc::downgrade(&index.alive);
     let generation = state.project_generation();
-    let started = Instant::now();
     let skip = state.ws.tree.excluded.clone();
+    let visible = state.ws.visible.clone();
     state.jobs.spawn(
         "Indexing files",
         move || {
-            let files = build_file_list(&root, &skip);
-            (files, started.elapsed())
+            let cancel = crate::jobs::current_cancel();
+            let gone = || alive.strong_count() == 0 || cancel.load(Ordering::Relaxed);
+            loop {
+                let _turn = FULL_WALKS.enter(&visible, &gone)?;
+                let started = Instant::now();
+                let background = !visible.load(Ordering::Relaxed);
+                // A background walk gives way to the active project's walk and waits again.
+                // The gate's lock is taken once per 1024 entries, not per entry.
+                let seen = std::sync::atomic::AtomicUsize::new(0);
+                let stop = || gone() || (background && seen.fetch_add(1, Ordering::Relaxed) % 1024 == 1023 && FULL_WALKS.visible_waiting());
+                if let Some(files) = build_file_list(&root, &skip, walk_threads(), background, &stop) {
+                    return Some((files, started.elapsed()));
+                }
+                if gone() {
+                    return None;
+                }
+            }
         },
-        move |state, (files, took)| {
+        move |state, res| {
             if state.project_generation() != generation {
                 return;
             }
-            let ms = took.as_secs_f64() * 1000.0;
-            if state.ws.index.build_ms.is_none() {
-                state.timings.log(format!("file index built in {ms:.1} ms ({} files)", files.len()));
+            let index = &mut state.ws.index;
+            index.building = false;
+            if let Some((files, took)) = res {
+                let ms = took.as_secs_f64() * 1000.0;
+                if index.build_ms.is_none() {
+                    state.timings.log(format!("file index built in {ms:.1} ms ({} files)", files.len()));
+                }
+                let index = &mut state.ws.index;
+                index.build_ms = Some(ms);
+                index.files = Arc::new(files);
+                index.full_builds += 1;
+                forget_results(state);
+            } else {
+                // Cancelled from the status bar: the next structure change walks again.
+                index.rebuild_queued = true;
+                index.pending.clear();
+                return;
             }
-            state.ws.index.build_ms = Some(ms);
-            state.ws.index.files = Arc::new(files);
-            state.ws.index.building = false;
-            if std::mem::take(&mut state.ws.index.rebuild_queued) {
-                rebuild_index(state);
-            }
-            // Results computed against the old list may point at deleted files.
-            if state.ws.search.open {
-                state.ws.search.last_query = None;
-            }
+            next_index_work(state);
         },
     );
+}
+
+/// Results computed against the old list may point at deleted files.
+fn forget_results(state: &mut AppState) {
+    if state.ws.search.open {
+        state.ws.search.last_query = None;
+    }
+}
+
+/// Starts the work that waited for a walk or an update. A background project waits for its
+/// activation.
+fn next_index_work(state: &mut AppState) {
+    if !state.ws.visible.load(Ordering::Relaxed) {
+        return;
+    }
+    if std::mem::take(&mut state.ws.index.rebuild_queued) {
+        rebuild_index(state);
+    } else if !state.ws.index.pending.is_empty() {
+        start_update(state);
+    }
+}
+
+/// A watcher batch created, removed or renamed something: the index adds and removes these
+/// paths on a worker. A changed ignore file, the root itself or more than `UPDATE_CAP` paths
+/// walk the whole tree instead.
+/// A background project only collects the paths; `catch_up` applies them on activation.
+pub fn update_index(state: &mut AppState, paths: &HashSet<PathBuf>) {
+    let Some(root) = state.ws.project.as_ref().map(|p| p.root.clone()) else { return };
+    let rules_changed = paths.iter().any(|p| *p == root || p.file_name().is_some_and(|n| n == ".gitignore" || n == ".ignore"));
+    let visible = state.ws.visible.load(Ordering::Relaxed);
+    let index = &mut state.ws.index;
+    if index.rebuild_queued && !index.busy() {
+        // A full walk is due anyway: at once in the active project (after a cancelled walk),
+        // on activation in a background one.
+        if visible {
+            index.rebuild_queued = false;
+            rebuild_index(state);
+        }
+        return;
+    }
+    if rules_changed || index.pending.len() + paths.len() > UPDATE_CAP {
+        index.pending.clear();
+        rebuild_index(state);
+        return;
+    }
+    index.pending.extend(paths.iter().filter(|p| p.starts_with(&root)).cloned());
+    if visible && !index.busy() && !index.pending.is_empty() {
+        start_update(state);
+    }
+}
+
+/// The workspace in context became active: its index catches up with the changes it skipped
+/// while in the background.
+pub fn catch_up(state: &mut AppState) {
+    if state.ws.project.is_none() || state.ws.index.busy() {
+        return;
+    }
+    next_index_work(state);
+}
+
+fn start_update(state: &mut AppState) {
+    let Some(root) = state.ws.project.as_ref().map(|p| p.root.clone()) else { return };
+    let index = &mut state.ws.index;
+    index.updating = true;
+    let paths: Vec<PathBuf> = index.pending.drain().collect();
+    let files = index.files.clone();
+    let alive = Arc::downgrade(&index.alive);
+    let ready = Arc::new(Ready::default());
+    index.next = Some(ready.clone());
+    let generation = state.project_generation();
+    let skip = state.ws.tree.excluded.clone();
+    state.jobs.spawn_quiet(
+        move || {
+            let fill = FillOnDrop(ready, files.clone());
+            if alive.strong_count() == 0 {
+                return None;
+            }
+            let changed = apply_changes(&root, &files, &paths, &skip).map(Arc::new);
+            if let Some(list) = &changed {
+                fill.0.fill(list.clone());
+            }
+            Some(changed)
+        },
+        move |state, res| {
+            if state.project_generation() != generation {
+                return;
+            }
+            let index = &mut state.ws.index;
+            index.updating = false;
+            index.next = None;
+            index.updates += 1;
+            if let Some(Some(files)) = res {
+                index.files = files;
+                forget_results(state);
+            }
+            next_index_work(state);
+        },
+    );
+}
+
+/// The index `files` after the changes at `paths`: each path is looked at on disk again. A file
+/// that is gone leaves, with everything under it; a file or folder that exists and is not
+/// ignored or excluded enters, a folder with all its files. `None` when nothing changed.
+/// Blocking: call it on a worker.
+pub fn apply_changes(root: &Path, files: &[String], paths: &[PathBuf], skip: &[PathBuf]) -> Option<Vec<String>> {
+    let rel_of = |p: &Path| p.strip_prefix(root).ok().map(|r| r.to_string_lossy().replace('\\', "/")).filter(|r| !r.is_empty());
+    // Index ranges that leave the list; `add` holds the files that enter.
+    let mut drop: Vec<std::ops::Range<usize>> = Vec::new();
+    let add: Mutex<Vec<String>> = Mutex::default();
+    // The names each folder keeps under the ignore rules, once per folder for this batch.
+    let mut listed: HashMap<PathBuf, Option<HashSet<std::ffi::OsString>>> = HashMap::new();
+    for path in paths {
+        let Some(rel) = rel_of(path) else { continue };
+        if rel.split('/').any(|c| c == ".git") || skip.iter().any(|s| path.starts_with(s)) {
+            continue;
+        }
+        let meta = std::fs::symlink_metadata(path).ok();
+        let is_file = meta.as_ref().is_some_and(|m| m.is_file());
+        let is_dir = meta.as_ref().is_some_and(|m| m.is_dir());
+        let at = files.partition_point(|f| f.as_str() < rel.as_str());
+        let indexed = files.get(at) == Some(&rel);
+        if is_file && indexed {
+            continue;
+        }
+        // Gone, or now of another kind: the old entries leave. A folder that exists is walked
+        // again below, so a rescan of a folder replaces its entries.
+        if indexed {
+            drop.push(at..at + 1);
+        }
+        let prefix = format!("{rel}/");
+        let lo = files.partition_point(|f| f.as_str() < prefix.as_str());
+        let hi = lo + files[lo..].partition_point(|f| f.starts_with(&prefix));
+        if lo < hi {
+            drop.push(lo..hi);
+        }
+        if !is_file && !is_dir {
+            continue;
+        }
+        let Some(parent) = path.parent() else { continue };
+        let kept = listed.entry(parent.to_path_buf()).or_insert_with(|| kept_names(root, parent, files));
+        if !kept.as_ref().is_some_and(|k| path.file_name().is_some_and(|n| k.contains(n))) {
+            continue;
+        }
+        if is_file {
+            crate::lang::lock(&add).push(rel);
+        } else {
+            walk_dir_files(root, path, skip, &|f| crate::lang::lock(&add).push(f));
+        }
+    }
+    let mut add = add.into_inner().unwrap_or_default();
+    if drop.is_empty() && add.is_empty() {
+        return None;
+    }
+    add.sort_unstable();
+    add.dedup();
+    drop.sort_unstable_by_key(|r| r.start);
+    // Both lists are sorted: merge them, leaving out the dropped ranges and duplicates.
+    let mut out = Vec::with_capacity(files.len() + add.len());
+    let mut new = add.into_iter().peekable();
+    let mut drops = drop.into_iter().peekable();
+    let mut i = 0;
+    while i < files.len() {
+        if let Some(r) = drops.peek() {
+            if r.start <= i {
+                i = i.max(r.end);
+                drops.next();
+                continue;
+            }
+        }
+        let f = &files[i];
+        while new.peek().is_some_and(|n| n < f) {
+            out.extend(new.next());
+        }
+        if new.peek() == Some(f) {
+            new.next();
+        }
+        out.push(f.clone());
+        i += 1;
+    }
+    out.extend(new);
+    (out.as_slice() != files).then_some(out)
+}
+
+/// The names in `dir` that the ignore rules keep, or `None` when `dir` itself is ignored (or
+/// gone). A folder that has an entry in the index is known to be kept, so most batches skip
+/// the check of the folders above it.
+fn kept_names(root: &Path, dir: &Path, files: &[String]) -> Option<HashSet<std::ffi::OsString>> {
+    if dir != root {
+        let rel = dir.strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/");
+        let prefix = format!("{rel}/");
+        let at = files.partition_point(|f| f.as_str() < prefix.as_str());
+        let indexed = files.get(at).is_some_and(|f| f.starts_with(&prefix));
+        if !indexed && crate::tree::ignored_below(root, dir).last().copied().unwrap_or(true) {
+            return None;
+        }
+    }
+    let walker = ignore::WalkBuilder::new(dir).max_depth(Some(1)).hidden(false).filter_entry(|e| e.file_name() != ".git").build();
+    Some(walker.flatten().filter(|e| e.depth() == 1).map(|e| e.file_name().to_os_string()).collect())
 }
 
 #[derive(Default)]
@@ -254,10 +690,10 @@ pub fn show(state: &mut AppState, ctx: &egui::Context) -> Option<PathBuf> {
         state.ws.search.last_query = Some(state.ws.search.query.clone());
         state.ws.search.generation += 1;
         let generation = state.ws.search.generation;
-        let files = state.ws.index.files.clone();
+        let files = state.ws.index.snapshot();
         let query = state.ws.search.query.clone();
         state.jobs.spawn_quiet(
-            move || match_files(&files, &query),
+            move || match_files(&files.get(), &query),
             move |state, hits| {
                 if state.ws.search.generation == generation {
                     state.ws.search.results = hits;
@@ -518,6 +954,67 @@ mod tests {
         assert_eq!(paths[0], files[0]);
         let hits = match_files(&files, "store");
         assert_eq!(hits[0].path, files[3]);
+    }
+
+    /// A git repo (the ignore rules need one) with an ignored folder and an excluded one.
+    fn repo() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = dunce::canonicalize(tmp.path()).unwrap();
+        std::fs::create_dir(root.join(".git")).unwrap();
+        for (rel, text) in [(".gitignore", "build/\n*.log\n"), ("src/a.ts", ""), ("src/b.ts", ""), ("build/out.js", ""), ("skip/s.ts", "")] {
+            let p = root.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, text).unwrap();
+        }
+        (tmp, root)
+    }
+
+    fn write(root: &Path, rel: &str) -> PathBuf {
+        let p = root.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, "").unwrap();
+        p
+    }
+
+    #[test]
+    fn an_update_adds_and_removes_only_its_paths() {
+        let (_tmp, root) = repo();
+        let skip = [root.join("skip")];
+        let walk = |root: &Path| build_file_list(root, &skip, 2, false, &|| false).unwrap();
+        let files = walk(&root);
+        assert_eq!(files, [".gitignore", "src/a.ts", "src/b.ts"]);
+        let mut paths = vec![
+            // A new file, a new folder with files, a file in an ignored folder, an ignored
+            // name, an excluded file, a `.git` file.
+            write(&root, "src/c.ts"),
+            write(&root, "lib/x/y.ts"),
+            write(&root, "build/new.js"),
+            write(&root, "src/debug.log"),
+            write(&root, "skip/t.ts"),
+            write(&root, ".git/HEAD"),
+        ];
+        paths.push(root.join("lib"));
+        let after = apply_changes(&root, &files, &paths, &skip).expect("changed");
+        assert_eq!(after, walk(&root));
+        assert_eq!(after, [".gitignore", "lib/x/y.ts", "src/a.ts", "src/b.ts", "src/c.ts"]);
+        // A file and a whole folder deleted; a path that changed nothing.
+        std::fs::remove_file(root.join("src/a.ts")).unwrap();
+        std::fs::remove_dir_all(root.join("lib")).unwrap();
+        let gone = [root.join("src/a.ts"), root.join("lib"), root.join("src/b.ts")];
+        let after = apply_changes(&root, &after, &gone, &skip).expect("changed");
+        assert_eq!(after, [".gitignore", "src/b.ts", "src/c.ts"]);
+        assert_eq!(apply_changes(&root, &after, &[root.join("src/b.ts")], &skip), None, "an indexed file that is still there");
+        // A folder renamed: the old prefix leaves, the new folder enters.
+        std::fs::rename(root.join("src"), root.join("app")).unwrap();
+        let after = apply_changes(&root, &after, &[root.join("src"), root.join("app")], &skip).expect("changed");
+        assert_eq!(after, walk(&root));
+        assert_eq!(after, [".gitignore", "app/b.ts", "app/c.ts"]);
+    }
+
+    #[test]
+    fn a_background_walk_stops_when_asked() {
+        let (_tmp, root) = repo();
+        assert_eq!(build_file_list(&root, &[], 2, true, &|| true), None);
     }
 
     /// One unit of width per char, `…` included: `h + t + 1 <= width`.

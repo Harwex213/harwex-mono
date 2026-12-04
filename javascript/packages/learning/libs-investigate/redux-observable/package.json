@@ -1,0 +1,15 @@
+{
+  "name": "@hw/redux-observable",
+  "description": "Practice with redux-observable",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "test": "node --test"
+  },
+  "dependencies": {
+    "redux": "5.0.1",
+    "redux-observable": "3.0.0-rc.3",
+    "rxjs": "7.8.2"
+  }
+}

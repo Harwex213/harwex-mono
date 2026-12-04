@@ -515,7 +515,7 @@ pub enum Targets {
     /// The project's file index (`search::FileIndex`: sorted `/`-separated paths relative to
     /// `root`), only the files under `dir`. It holds the same files as a walk of `dir`, and
     /// skips the directory reads, a third of a search's time on a big tree.
-    Index { root: PathBuf, files: Arc<Vec<String>>, dir: PathBuf },
+    Index { root: PathBuf, files: crate::search::IndexFiles, dir: PathBuf },
 }
 
 /// The files of `scope`. Built on the UI thread from state it already holds.
@@ -523,14 +523,14 @@ pub fn targets(state: &AppState, scope: &SearchScope) -> Option<Targets> {
     let root = state.ws.project.as_ref()?.root.clone();
     // A rebuilding index may miss new files or still hold excluded ones: walk instead.
     let index = &state.ws.index;
-    let indexed = (!index.building && !index.files.is_empty()).then(|| index.files.clone());
+    let indexed = (!index.building && !index.snapshot().is_empty()).then(|| index.snapshot());
     Some(match scope {
         SearchScope::Project => match indexed {
             Some(files) => Targets::Index { dir: root.clone(), root, files },
             None => Targets::Walk { root, max_depth: None },
         },
         SearchScope::Directory { path, recursive: true } if path.starts_with(&root) && indexed.is_some() => {
-            Targets::Index { root, files: indexed.unwrap_or_default(), dir: path.clone() }
+            Targets::Index { root, files: indexed.unwrap_or_else(|| Arc::new(Vec::new()).into()), dir: path.clone() }
         }
         SearchScope::Directory { path, recursive } => Targets::Walk { root: path.clone(), max_depth: (!recursive).then_some(1) },
         SearchScope::OpenFiles => Targets::Files(state.ws.tabs.editors().map(|e| e.path.clone()).collect()),
@@ -662,7 +662,7 @@ fn walk(targets: &Targets, skip: &[PathBuf], stop: &(dyn Fn() -> bool + Sync), v
                 .build_parallel();
             walker.run(|| {
                 Box::new(move |entry| {
-                    lower_priority();
+                    set_priority(Priority::Search);
                     if stop() {
                         return ignore::WalkState::Quit;
                     }
@@ -675,7 +675,8 @@ fn walk(targets: &Targets, skip: &[PathBuf], stop: &(dyn Fn() -> bool + Sync), v
             });
         }
         Targets::Index { root, files, dir } => {
-            let files = index_range(files, root, dir);
+            let files = files.get();
+            let files = index_range(&files, root, dir);
             // Threads take chunks in path order, so the first hits come from the first files.
             // Small chunks put every thread into the same folder, and lookups in one APFS folder
             // queue behind each other: 16 files per chunk read mono slower than the walk.
@@ -684,7 +685,7 @@ fn walk(targets: &Targets, skip: &[PathBuf], stop: &(dyn Fn() -> bool + Sync), v
             std::thread::scope(|scope| {
                 for _ in 0..search_threads() {
                     scope.spawn(|| {
-                        lower_priority();
+                        set_priority(Priority::Search);
                         loop {
                             let at = next.fetch_add(CHUNK, Ordering::Relaxed);
                             if at >= files.len() || stop() {
@@ -723,32 +724,101 @@ fn index_range<'a>(files: &'a [String], root: &Path, dir: &Path) -> &'a [String]
 }
 
 thread_local! {
-    static LOWERED_PRIORITY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static PRIORITY_SET: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// Puts a search thread below the UI and the user's other programs: QoS utility on macOS, nice
-/// 10 on Linux. Called on threads the search spawns, once per thread.
-pub(crate) fn lower_priority() {
-    if LOWERED_PRIORITY.replace(true) {
+/// How a worker thread is scheduled, set once per thread (`set_priority`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Priority {
+    /// Find in Files: the CPU below the UI and the user's other programs (as low as utility QoS),
+    /// the disk at full speed. The user waits for the result, and a throttled read queues behind every other
+    /// reader of a busy disk (task 128: 300 s instead of 5 s).
+    Search,
+    /// Work nobody waits for (the file index walk of a background project): CPU and disk are
+    /// both throttled.
+    Background,
+}
+
+/// The benchmark compares the macOS variants (`find/bench.rs`); 0 means the default.
+#[cfg(test)]
+pub(crate) static POLICY_OVERRIDE: AtomicUsize = AtomicUsize::new(0);
+
+/// Sets the calling thread's priority once; later calls on the same thread do nothing.
+pub(crate) fn set_priority(priority: Priority) {
+    if PRIORITY_SET.replace(true) {
         return;
     }
+    apply_priority(priority);
+}
+
+#[cfg(target_os = "macos")]
+fn apply_priority(priority: Priority) {
+    // `<sys/resource.h>`; the libc crate has no binding.
+    const IOPOL_TYPE_DISK: libc::c_int = 0;
+    const IOPOL_SCOPE_THREAD: libc::c_int = 1;
+    const IOPOL_IMPORTANT: libc::c_int = 1;
+    extern "C" {
+        fn setiopolicy_np(iotype: libc::c_int, scope: libc::c_int, policy: libc::c_int) -> libc::c_int;
+    }
+    use libc::qos_class_t::{QOS_CLASS_DEFAULT, QOS_CLASS_UTILITY};
+    #[allow(unused_mut)]
+    let mut policy = match priority {
+        Priority::Search => 2,
+        Priority::Background => 1,
+    };
+    #[cfg(test)]
+    if let n @ 1.. = POLICY_OVERRIDE.load(Ordering::Relaxed) {
+        if priority == Priority::Search {
+            policy = n;
+        }
+    }
     // SAFETY: each call changes only the calling thread's scheduling and takes no pointers.
-    #[cfg(target_os = "macos")]
     unsafe {
-        libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0);
-    }
-    #[cfg(target_os = "linux")]
-    unsafe {
-        libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 10);
-    }
-    // Below normal, not background mode: that one also drops the I/O priority so far that a
-    // search on a busy disk crawls.
-    #[cfg(windows)]
-    unsafe {
-        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
-        SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
+        match policy {
+            // Utility QoS also puts the thread's disk I/O into throttle tier 1.
+            1 => {
+                libc::pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+            }
+            // Default QoS keeps I/O tier 0; the relative priority -11 puts the CPU where utility
+            // has it (31 - 11 = 20). Measured on mono (task 128, docs/timings.md): a full read
+            // beside a normal-priority index walk took 52 s, against more than 885 s at utility.
+            2 => {
+                libc::pthread_set_qos_class_self_np(QOS_CLASS_DEFAULT, -11);
+            }
+            // Utility QoS with the thread's I/O policy set back to important.
+            3 => {
+                libc::pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+                setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, IOPOL_IMPORTANT);
+            }
+            // 4: the thread keeps the priority it was spawned with.
+            _ => {}
+        }
     }
 }
+
+#[cfg(target_os = "linux")]
+fn apply_priority(priority: Priority) {
+    // SAFETY: changes only the calling thread's nice value. Linux has no per-thread I/O class
+    // through this call, so a search reads at full speed either way.
+    unsafe {
+        libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, if priority == Priority::Background { 15 } else { 10 });
+    }
+}
+
+#[cfg(windows)]
+fn apply_priority(priority: Priority) {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL, THREAD_PRIORITY_LOWEST};
+    // Below normal, not background mode: that one also drops the I/O priority so far that a
+    // search on a busy disk crawls.
+    let level = if priority == Priority::Background { THREAD_PRIORITY_LOWEST } else { THREAD_PRIORITY_BELOW_NORMAL };
+    // SAFETY: changes only the calling thread's priority.
+    unsafe {
+        SetThreadPriority(GetCurrentThread(), level);
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+fn apply_priority(_: Priority) {}
 
 /// A NUL byte near the start marks a binary file; the search skips it.
 fn is_binary(bytes: &[u8]) -> bool {
@@ -1403,7 +1473,7 @@ mod tests {
             let (r, _) = search_with(t, &Disk, &q, None, skip, &no, 100, &|_, _| {}).unwrap();
             r.into_iter().map(|(p, h)| (p.strip_prefix(&root).unwrap().display().to_string().replace('\\', "/"), h[0].column)).collect::<Vec<_>>()
         };
-        let index = |dir: &str| Targets::Index { root: root.clone(), files: files.clone(), dir: root.join(dir) };
+        let index = |dir: &str| Targets::Index { root: root.clone(), files: files.clone().into(), dir: root.join(dir) };
         let walk = |dir: &str| Targets::Walk { root: root.join(dir), max_depth: None };
         assert_eq!(found(&index(""), &[]), found(&walk(""), &[]));
         assert_eq!(found(&index(""), &[]).len(), 5, "the binary file is skipped");

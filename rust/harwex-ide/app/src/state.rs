@@ -365,6 +365,7 @@ impl AppState {
         if self.depth == 0 {
             self.swap_in(id);
         }
+        self.with_ws(id, crate::search::catch_up);
         self.update_title();
         self.ctx.request_repaint();
         true
@@ -987,7 +988,7 @@ impl AppState {
         crate::unreal::on_fs_batch(self, &batch.paths);
         crate::tab_status::on_fs_batch(self, &batch.paths);
         if batch.structure_changed {
-            crate::search::rebuild_index(self);
+            crate::search::update_index(self, &batch.paths);
         }
         // A `.git` change is compared with the last stamp; file changes refresh only their paths.
         if batch.git_changed {

@@ -265,3 +265,47 @@ fn restart_restores_projects_and_active() {
     assert_eq!(names, vec!["alpha", "beta", "gamma"]);
     assert_eq!(ide.state().ws.project.as_ref().map(|p| p.name.as_str()), Some("gamma"));
 }
+
+/// Task 128: a background project's file index does no work on watcher batches. It keeps the
+/// changed paths and catches up when the project is activated: an incremental update for
+/// files, a full walk for a `.gitignore` change.
+#[test]
+fn a_background_index_waits_for_activation() {
+    let fx = Fixture::new(SUITE, "background-index");
+    let a = basic_repo(fx.path("alpha"));
+    let b = basic_repo(fx.path("beta"));
+    let mut ide = Ide::open(SUITE, &a.dir);
+    let a_id = ide.state().ws.id;
+    let b_id = open_second(&mut ide, &b.dir);
+    let root_b = canonical(&b.dir);
+    let counts = |ide: &Ide| {
+        let index = &ide.state().workspace(b_id).expect("beta open").index;
+        (index.full_builds, index.updates, index.busy(), index.dirty())
+    };
+    let has = |ide: &Ide, rel: &str| ide.state().workspace(b_id).expect("beta open").index.files.iter().any(|f| f == rel);
+    let batch = |ide: &mut Ide, rel: &str| {
+        let paths = std::iter::once(root_b.join(rel)).collect();
+        ide.state_mut().with_ws(b_id, |s| s.on_fs_batch(harwex_ide::watcher::FsBatch { paths, structure_changed: true, git_changed: false }));
+        ide.settle();
+    };
+    let (full, updates, _, _) = counts(&ide);
+    activate(&mut ide, a_id);
+
+    b.write("src/fresh.ts", "export const fresh = 1;\n");
+    batch(&mut ide, "src/fresh.ts");
+    assert_eq!(counts(&ide), (full, updates, false, true), "no index work in the background");
+    assert!(!has(&ide, "src/fresh.ts"));
+    activate(&mut ide, b_id);
+    assert_eq!(counts(&ide), (full, updates + 1, false, false), "the activation runs one update");
+    assert!(has(&ide, "src/fresh.ts"));
+
+    activate(&mut ide, a_id);
+    b.write(".gitignore", "*.gen.ts\n");
+    b.write("src/skip.gen.ts", "x\n");
+    batch(&mut ide, ".gitignore");
+    batch(&mut ide, "src/skip.gen.ts");
+    assert_eq!(counts(&ide), (full, updates + 1, false, true), "a .gitignore change waits too");
+    activate(&mut ide, b_id);
+    assert_eq!(counts(&ide), (full + 1, updates + 1, false, false), "one full walk, no update");
+    assert!(has(&ide, "src/fresh.ts") && !has(&ide, "src/skip.gen.ts"));
+}

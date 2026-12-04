@@ -469,7 +469,7 @@ fn ask(state: &mut AppState, target: PathBuf, question: Question, progress: Prog
     for id in ids {
         crate::nav::flush_lsp(state, id);
     }
-    let index = state.ws.index.files.clone();
+    let index = state.ws.index.snapshot();
     let excluded = state.ws.tree.excluded.clone();
     let ctx = state.ctx.clone();
     let name = fileops::file_name(&target);
@@ -485,7 +485,7 @@ fn ask(state: &mut AppState, target: PathBuf, question: Question, progress: Prog
         label,
         move || {
             let langs = langs_at(&t);
-            let files = code_files(&r, &index);
+            let files = code_files(&r, &index.get());
             let candidates = if langs.contains(&LangId::TypeScript) {
                 set_progress(&p, &ctx, format!("Scanning {} code files for imports of {name}...", files.len()));
                 ide_ts::import_candidates(&files, &t, &c)

@@ -384,7 +384,7 @@ pub fn across_projects<T: Send + 'static>(state: &mut AppState, request: Across<
     let jobs = state.jobs.clone();
     let ctx = state.ctx.clone();
     let root = state.ws.project.as_ref().map(|p| p.root.clone());
-    let index = state.ws.index.files.clone();
+    let index = state.ws.index.snapshot();
     let cached = state.ws.nav.packages.graph.clone();
     let epoch = state.ws.nav.packages.epoch;
     state.ws.langs.bridge(lang).run(move |server| {
@@ -410,6 +410,7 @@ pub fn across_projects<T: Send + 'static>(state: &mut AppState, request: Across<
             move || {
                 let started = Instant::now();
                 set_progress(&p, &x, format!("Scanning for usages of {name}..."));
+                let index = index.get();
                 let files = crate::tree_menu::code_files(&root, &index);
                 let built = cached.is_none();
                 let graph = cached.unwrap_or_else(|| Arc::new(package_graph(&root, &index)));

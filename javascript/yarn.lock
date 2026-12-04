@@ -4270,6 +4270,16 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@hw/redux-observable@workspace:packages/learning/libs-investigate/redux-observable":
+  version: 0.0.0-use.local
+  resolution: "@hw/redux-observable@workspace:packages/learning/libs-investigate/redux-observable"
+  dependencies:
+    redux: "npm:5.0.1"
+    redux-observable: "npm:3.0.0-rc.3"
+    rxjs: "npm:7.8.2"
+  languageName: unknown
+  linkType: soft
+
 "@hw/redux@workspace:packages/learning/libs-investigate/redux":
   version: 0.0.0-use.local
   resolution: "@hw/redux@workspace:packages/learning/libs-investigate/redux"
@@ -17362,6 +17372,16 @@ __metadata:
   dependencies:
     resolve: "npm:^1.20.0"
   checksum: 10/ad3caed8afdefbc33fbc30e6d22b86c35b3d51c2005546f4e79bcc03c074df804b3640ad18945e6bef9ed12caedc035655ec1082f64a5e94c849ff939dc0a788
+  languageName: node
+  linkType: hard
+
+"redux-observable@npm:3.0.0-rc.3":
+  version: 3.0.0-rc.3
+  resolution: "redux-observable@npm:3.0.0-rc.3"
+  peerDependencies:
+    redux: ">=5 <6"
+    rxjs: ">=7 <8"
+  checksum: 10/46a73081cfe11e0ece328fc2f8fef6acc2af591293be8c21603a55fe9a2016e3d24aa662328a72e4ab76f563144debc234da3aae471c8648017309f04d923e45
   languageName: node
   linkType: hard
 

@@ -67,3 +67,5 @@ Tests:
 - [idea] Flaky: `git_window::push_non_current_branch_from_tree` failed 1 of 22 runs under load (seen in task 064). Not investigated.
 - [idea] MR diff tab (task 125): no tree context menu and no jump to the side-by-side diff; long lines are clipped, no sideways scroll; every file's diff is computed up front, not lazily per file.
 - [idea] `find_node()` is a process-wide OnceLock: node installed after the IDE started needs an IDE restart; no app test for linter re-detection on Restart (task 126).
+- [idea] Flaky under load: `git_refresh::a_huge_burst_keeps_frames_fast` (`paths()` 365–540 ms vs 100 ms budget at load 30–49; passes alone). Seen in task 128.
+- [idea] File index (task 128): non-ignored files inside `node_modules`/`target`/`.yarn`/`dist` enter the index only through a full walk (the watcher drops those paths). Find in Files was not measured in the real IDE on mono after the fix.
