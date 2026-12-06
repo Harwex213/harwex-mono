@@ -1,7 +1,6 @@
 import type { TVaultService } from "../vault-service/vault-service.types.js";
 import type { TFsNode, TFsNodeKind } from "@hw/harwex-notes-protocol";
 
-// A file whose content changed on disk, with the version it has now.
 type TChangedFile = {
   nodeId: string;
   version: string;
@@ -14,7 +13,7 @@ type TDiskSync = {
   changedFiles: readonly TChangedFile[];
 };
 
-// One change of the tree. `edit` gets the current tree and answers the new one. `after`
+// One change of the tree. `edit` gets the current tree and returns the new one. `after`
 // runs once the new tree is on disk, for writes that need the node in place first.
 type TTreeEdit<T> = (nodes: readonly TFsNode[]) => {
   nodes: TFsNode[];
@@ -31,30 +30,28 @@ type TDataAccessService = {
   readonly vaultPath: string;
   readonly tree: readonly TFsNode[];
 
-  // Reads the whole vault. Runs once, before the first request.
+  // Reads the whole vault into `tree`. Until it resolves, `tree` is empty and every
+  // other method finds no node.
   preload: () => Promise<void>;
 
   // Applies one tree edit under the lock and writes the difference to disk. When the
   // disk refuses, the tree goes back to the last state on disk and the error is rethrown.
   mutate: <T>(edit: TTreeEdit<T>) => Promise<T>;
 
-  // Runs one task at a time together with every mutation. Two clients editing the vault
-  // never interleave their tree edits and writes.
+  // Runs `task` after every mutation and task queued before it. The next ones wait until
+  // `task` settles.
   runExclusive: <T>(task: () => Promise<T>) => Promise<T>;
 
-  // Re-reads the disk after outside changes (SYNC-1).
-  syncWithDisk: (relativePaths: ReadonlySet<string> | null) => Promise<TDiskSync>;
+  applyDiskChanges: (changedPaths: ReadonlySet<string> | null) => Promise<TDiskSync>;
 
   readFileSize: (nodeId: string) => Promise<number>;
   readFileVersion: (nodeId: string) => Promise<string | null>;
+  readFileKind: (name: string) => TFsNodeKind;
   readFile: (nodeId: string) => Promise<Uint8Array>;
-  // Answers the version of the file after the write.
+
+  // Returns the file version after the write.
   writeFile: (nodeId: string, data: Uint8Array) => Promise<string>;
 
-  // Rules of the vault that other services need.
-
-  // The kind of a file, from the extension of its name.
-  readFileKind: (name: string) => TFsNodeKind;
   // The names from the vault root down to the node. The caller joins them with the
   // separator it needs. `null` is the root and has no names.
   readNodeSegments: (nodes: readonly TFsNode[], nodeId: string | null) => string[];

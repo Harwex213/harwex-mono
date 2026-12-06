@@ -6,7 +6,7 @@ type TVaultEntry = {
 };
 
 // The disk under the vault. Every path is absolute. The service knows nothing about the
-// tree or node ids: that is data-access-service.
+// tree or node ids.
 type TVaultService = {
   readDir: (path: string) => Promise<readonly TVaultEntry[]>;
   fileSize: (path: string) => Promise<number>;

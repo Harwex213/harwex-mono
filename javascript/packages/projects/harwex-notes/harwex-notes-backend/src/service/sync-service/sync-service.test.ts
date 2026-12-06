@@ -48,10 +48,10 @@ const findId = (nodes: readonly TFsNode[], relativePath: string): string | undef
   return undefined;
 };
 
-describe("syncWithDisk", () => {
+describe("applyDiskChanges", () => {
   const opened: TTestContainer[] = [];
 
-  // A vault filled from `seed`. The watcher is not started: each test calls syncWithDisk
+  // A vault filled from `seed`. The watcher is not started: each test calls applyDiskChanges
   // itself with the paths a watcher would report.
   const openVault = async (seed: TVaultSeed) => {
     const container = await createTestContainer(seed);
@@ -81,7 +81,7 @@ describe("syncWithDisk", () => {
     await writeText("notes/c.md", "c");
     await remove("a.md");
 
-    const { nodes } = await ctx.dataAccessService.syncWithDisk(new Set(["a.md", path.join("notes", "c.md")]));
+    const { nodes } = await ctx.dataAccessService.applyDiskChanges(new Set(["a.md", path.join("notes", "c.md")]));
 
     assert.ok(nodes !== null);
     assert.equal(findId(nodes, "notes"), findId(before, "notes"));
@@ -103,15 +103,15 @@ describe("syncWithDisk", () => {
     const nodeId = findId(ctx.dataAccessService.tree, "a.md") as string;
 
     await ctx.fsService.updateDocument({ kind: "markdown", nodeId, text: "mine" });
-    const own = await ctx.dataAccessService.syncWithDisk(new Set(["a.md"]));
+    const own = await ctx.dataAccessService.applyDiskChanges(new Set(["a.md"]));
     assert.deepEqual(own, { nodes: null, changedFiles: [] });
 
     await writeText("a.md", "theirs");
-    const outside = await ctx.dataAccessService.syncWithDisk(new Set(["a.md"]));
+    const outside = await ctx.dataAccessService.applyDiskChanges(new Set(["a.md"]));
     assert.equal(outside.nodes, null);
     assert.deepEqual(outside.changedFiles.map((file) => file.nodeId), [nodeId]);
 
-    const again = await ctx.dataAccessService.syncWithDisk(new Set(["a.md"]));
+    const again = await ctx.dataAccessService.applyDiskChanges(new Set(["a.md"]));
     assert.deepEqual(again.changedFiles, []);
   });
 
@@ -138,7 +138,7 @@ describe("syncWithDisk", () => {
     const nodeId = findId(ctx.dataAccessService.tree, "notes/deep/a.md") as string;
 
     await remove("notes");
-    await ctx.dataAccessService.syncWithDisk(new Set(["notes"]));
+    await ctx.dataAccessService.applyDiskChanges(new Set(["notes"]));
     assert.equal(findId(ctx.dataAccessService.tree, "notes/deep/a.md"), undefined);
 
     const result = await ctx.fsService.restoreDocument({
@@ -148,7 +148,7 @@ describe("syncWithDisk", () => {
 
     assert.equal(findId(result.nodes, "notes/deep/a.md"), nodeId);
     assert.equal(disk.readText("notes/deep/a.md"), "kept");
-    assert.deepEqual(await ctx.dataAccessService.syncWithDisk(new Set(["notes"])), { nodes: null, changedFiles: [] });
+    assert.deepEqual(await ctx.dataAccessService.applyDiskChanges(new Set(["notes"])), { nodes: null, changedFiles: [] });
   });
 
   it("refuses a stale save of a text file and writes a deleted one back", async () => {
@@ -164,7 +164,7 @@ describe("syncWithDisk", () => {
     );
 
     await remove("todo.txt");
-    await ctx.dataAccessService.syncWithDisk(new Set(["todo.txt"]));
+    await ctx.dataAccessService.applyDiskChanges(new Set(["todo.txt"]));
 
     const result = await ctx.fsService.restoreDocument({ path: "todo.txt", document: { kind: "text", nodeId, text: "kept" } });
 

@@ -28,30 +28,29 @@ type TVaultWatcherOptions = {
 
 type TVaultWatcher = {
   close: () => void;
-  // Resolves when no batch is collected or running. For tests.
+  // Resolves when no batch is collected or running.
   settle: () => Promise<void>;
 };
 
 type TVaultChangeListener = (change: TVaultChange) => void;
 
-// Hands each batch of outside changes to every connected client. A client that connects
-// later reads the tree itself, so nothing is kept for it here.
+// Hands each change to every subscriber. A subscriber gets only the changes published
+// after it subscribed.
 type TVaultChanges = {
   publish: (change: TVaultChange) => void;
   subscribe: (listener: TVaultChangeListener) => () => void;
 };
 
-// Keeps every connected client in step with changes made to the vault outside the app
-// (SYNC-1): watches the folder, brings the tree in line with the disk and hands the
-// result to every subscriber.
+// Watches the vault folder for changes made outside the app (SYNC-1), brings the tree in
+// line with the disk and hands each change to every subscriber.
 type TSyncService = {
   // Starts watching. Does nothing when already started.
   start: () => void;
   close: () => void;
-  // Resolves when no batch is collected or running. For tests.
+  // Resolves when no batch is collected or running.
   settle: () => Promise<void>;
   subscribe: (listener: TVaultChangeListener) => () => void;
-  // The changes as an async stream, for the tRPC subscription. Ends when `signal` aborts.
+  // The changes as an async stream. Ends when `signal` aborts.
   stream: (signal: AbortSignal | undefined) => AsyncGenerator<TVaultChange>;
 };
 

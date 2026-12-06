@@ -324,16 +324,16 @@ const createDataAccessService = (deps: TDataAccessServiceDeps): TDataAccessServi
   };
 
   // Brings the tree in line with the disk after changes made outside the app (SYNC-1).
-  // `relativePaths` are the paths the watcher reported; null means "anything may have
+  // `changedPaths` are the paths the watcher reported; null means "anything may have
   // changed" and rescans everything. An entry whose path did not change keeps its id, so
   // open tabs and the selection survive (SYNC-2).
-  const syncWithDisk = (relativePaths: ReadonlySet<string> | null): Promise<TDiskSync> => {
+  const applyDiskChanges = (changedPaths: ReadonlySet<string> | null): Promise<TDiskSync> => {
     return runExclusive(async () => {
       let pathById = readPathById(flushed);
       let idByPath = new Map([...pathById].map(([id, nodePath]) => [nodePath, id]));
-      let isRescanNeeded = relativePaths === null;
+      let isRescanNeeded = changedPaths === null;
 
-      for (const relativePath of relativePaths ?? []) {
+      for (const relativePath of changedPaths ?? []) {
         const nodeId = idByPath.get(relativePath);
         const node = nodeId === undefined ? undefined : flushed.get(nodeId);
 
@@ -369,9 +369,9 @@ const createDataAccessService = (deps: TDataAccessServiceDeps): TDataAccessServi
         }
       }
 
-      const candidateIds = relativePaths === null
+      const candidateIds = changedPaths === null
         ? [...knownVersionById.keys()]
-        : [...relativePaths].map((relativePath) => idByPath.get(relativePath));
+        : [...changedPaths].map((relativePath) => idByPath.get(relativePath));
 
       const changedFiles: TChangedFile[] = [];
 
@@ -408,8 +408,6 @@ const createDataAccessService = (deps: TDataAccessServiceDeps): TDataAccessServi
     return vaultService.readFile(absolutePath(nodeId));
   };
 
-  // Answers the version the file has after the write, so the watcher can recognise the
-  // write as the app's own (SYNC-9).
   const writeFile = async (nodeId: string, data: Uint8Array): Promise<string> => {
     await vaultService.writeFile(absolutePath(nodeId), data);
 
@@ -427,7 +425,7 @@ const createDataAccessService = (deps: TDataAccessServiceDeps): TDataAccessServi
     preload,
     mutate,
     runExclusive,
-    syncWithDisk,
+    applyDiskChanges,
     readFileSize,
     readFileVersion,
     readFile,

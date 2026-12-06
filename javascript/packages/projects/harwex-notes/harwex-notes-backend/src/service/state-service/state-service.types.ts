@@ -18,9 +18,7 @@ type TStateService = {
   movePath: (fromPath: string, toPath: string) => void;
   // A delete. Rows of `nodePath` and of everything below it go away.
   removePath: (nodePath: string) => void;
-  // The same as `movePath` and `removePath`, for a file operation that has already
-  // succeeded on disk. UI state is secondary to the content, so a failure here is logged
-  // and never turns the operation into an error.
+  // The same as `movePath` and `removePath`, but never throw: a failure is logged.
   followPathChange: (fromPath: string, toPath: string) => void;
   followPathRemoval: (nodePath: string) => void;
 };

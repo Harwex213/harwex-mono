@@ -264,7 +264,7 @@ const createSyncService = (deps: TSyncServiceDeps): TSyncService => {
       quietMs: deps.quietMs,
       watch: deps.watch,
       onBatch: async (batch) => {
-        const { nodes, changedFiles } = await deps.dataAccessService.syncWithDisk(batch);
+        const { nodes, changedFiles } = await deps.dataAccessService.applyDiskChanges(batch);
 
         if (nodes === null && changedFiles.length === 0) {
           return;

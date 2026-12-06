@@ -63,5 +63,6 @@ syncService        ← dataAccessService: the folder watcher and the change stre
 
 - Follow `javascript/CLAUDE.md` and the shared conventions of `harwex-notes-frontend/CLAUDE.md`: `T`-prefixed types, `import type` after value imports, named constants with units in the name.
 - Imports inside the package end in `.js`.
+- A comment on a service type describes the contract for whoever calls it: what the method does, what it answers, what it throws. It never says who calls it, when, or for what ("before the first request", "for tests", "for the tRPC subscription").
 - Tests sit next to the file they test as `*.test.ts` and run on `node:test`. A test builds its services with `createTestContainer(seed)`: a real vault in a temp folder and `:memory:` SQLite. It calls `dispose()` afterwards, which removes the folder. To make the disk fail, a test replaces a method of `vaultService`.
 - No new dependencies without asking. The server is plain `node:http` through tRPC's standalone adapter, and the database is `node:sqlite`.
