@@ -1,0 +1,138 @@
+/* The toolbar reads the host's semantic tokens (--color-*) and falls back to the light
+   palette when a host defines none. Every value the rules use is a --tab-toolbar-* token,
+   so a host that wants a different look overrides those on .tab-toolbar instead of the
+   rules. */
+.tab-toolbar {
+  --tab-toolbar-bg: var(--color-surface, #ffffff);
+  --tab-toolbar-border: var(--color-border, #d9d7d1);
+  --tab-toolbar-text: var(--color-text, #1d1c1a);
+  --tab-toolbar-text-muted: var(--color-text-muted, #6f6c65);
+  --tab-toolbar-accent: var(--color-accent, #3b6ea5);
+  --tab-toolbar-success: var(--color-success, #2f8a5b);
+  --tab-toolbar-warning: var(--color-warning, #b07a12);
+  --tab-toolbar-danger: var(--color-danger, #a63d33);
+  --tab-toolbar-button-hover-bg: var(--color-surface-sunken, #f1f0ec);
+
+  --tab-toolbar-height: 34px;
+  --tab-toolbar-padding: 0 6px 0 12px;
+  --tab-toolbar-gap: 10px;
+  --tab-toolbar-border-width: 1px;
+  --tab-toolbar-font-size: 13px;
+  --tab-toolbar-title-font-weight: 600;
+  --tab-toolbar-status-font-size: 12px;
+  --tab-toolbar-status-gap: 5px;
+  --tab-toolbar-glyph-size: 12px;
+  --tab-toolbar-button-size: 26px;
+  --tab-toolbar-button-radius: 5px;
+  --tab-toolbar-gear-size: 16px;
+  --tab-toolbar-focus-width: 2px;
+  --tab-toolbar-spin-duration: 0.9s;
+
+  display: flex;
+  align-items: center;
+  gap: var(--tab-toolbar-gap);
+  flex: 0 0 auto;
+  width: 100%;
+  min-width: 0;
+  height: var(--tab-toolbar-height);
+  padding: var(--tab-toolbar-padding);
+  background: var(--tab-toolbar-bg);
+  border-bottom: var(--tab-toolbar-border-width) solid var(--tab-toolbar-border);
+  color: var(--tab-toolbar-text);
+  font-size: var(--tab-toolbar-font-size);
+}
+
+/* A host without a box-sizing reset would let the padded bar overflow its pane. */
+.tab-toolbar,
+.tab-toolbar * {
+  box-sizing: border-box;
+}
+
+/* The title gives way first, so the status and the button stay whole on a narrow pane. */
+.tab-toolbar__title {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-weight: var(--tab-toolbar-title-font-weight);
+}
+
+.tab-toolbar__status {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--tab-toolbar-status-gap);
+  flex: 0 0 auto;
+  font-size: var(--tab-toolbar-status-font-size);
+  color: var(--tab-toolbar-text-muted);
+  white-space: nowrap;
+}
+
+.tab-toolbar__glyph {
+  width: var(--tab-toolbar-glyph-size);
+  height: var(--tab-toolbar-glyph-size);
+  flex: 0 0 auto;
+}
+
+.tab-toolbar__status--busy .tab-toolbar__glyph {
+  color: var(--tab-toolbar-accent);
+  animation: tab-toolbar-spin var(--tab-toolbar-spin-duration) linear infinite;
+}
+
+.tab-toolbar__status--success .tab-toolbar__glyph {
+  color: var(--tab-toolbar-success);
+}
+
+.tab-toolbar__status--warning {
+  color: var(--tab-toolbar-warning);
+}
+
+.tab-toolbar__status--danger {
+  color: var(--tab-toolbar-danger);
+}
+
+@keyframes tab-toolbar-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tab-toolbar__status--busy .tab-toolbar__glyph {
+    animation: none;
+  }
+}
+
+.tab-toolbar__spacer {
+  flex: 1 1 auto;
+}
+
+.tab-toolbar__button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: var(--tab-toolbar-button-size);
+  height: var(--tab-toolbar-button-size);
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: var(--tab-toolbar-button-radius);
+  color: var(--tab-toolbar-text-muted);
+  cursor: pointer;
+}
+
+.tab-toolbar__button:hover {
+  background: var(--tab-toolbar-button-hover-bg);
+  color: var(--tab-toolbar-text);
+}
+
+.tab-toolbar__button:focus-visible {
+  outline: var(--tab-toolbar-focus-width) solid var(--tab-toolbar-accent);
+  outline-offset: calc(var(--tab-toolbar-focus-width) * -1);
+}
+
+.tab-toolbar__gear {
+  width: var(--tab-toolbar-gear-size);
+  height: var(--tab-toolbar-gear-size);
+}

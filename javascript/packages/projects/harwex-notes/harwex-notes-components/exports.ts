@@ -1,10 +1,12 @@
 import { ConflictModal } from "./src/components/conflict-modal/conflict-modal";
 import { ExcalidrawViewer } from "./src/components/excalidraw-viewer/excalidraw-viewer";
+import { FolderViewer } from "./src/components/folder-viewer/folder-viewer";
 import { FsViewer } from "./src/components/fs-viewer/fs-viewer";
 import { HtmlViewer } from "./src/components/html-viewer/html-viewer";
 import { ImageViewer } from "./src/components/image-viewer/image-viewer";
 import { MarkdownViewer } from "./src/components/markdown-viewer/markdown-viewer";
 import { SettingsModal } from "./src/components/settings-modal/settings-modal";
+import { TabToolbar } from "./src/components/tab-toolbar/tab-toolbar";
 import { TabsBar } from "./src/components/tabs-bar/tabs-bar";
 import { TextViewer } from "./src/components/text-viewer/text-viewer";
 import type {
@@ -16,6 +18,14 @@ import type {
   TExcalidrawViewerProps,
   TExcalidrawViewerRegistrySlice,
 } from "./src/components/excalidraw-viewer/excalidraw-viewer.types";
+import type {
+  TFolderEntryStats,
+  TFolderSort,
+  TFolderSortColumn,
+  TFolderSortDirection,
+  TFolderViewerProps,
+  TFolderViewerRegistrySlice,
+} from "./src/components/folder-viewer/folder-viewer.types";
 import type {
   TFsDraft,
   TFsSearch,
@@ -35,6 +45,11 @@ import type {
   TSettingsModalRegistrySlice,
 } from "./src/components/settings-modal/settings-modal.types";
 import type {
+  TTabToolbarProps,
+  TTabToolbarStatus,
+  TTabToolbarStatusTone,
+} from "./src/components/tab-toolbar/tab-toolbar.types";
+import type {
   TTab,
   TTabSaveState,
   TTabsBarProps,
@@ -45,13 +60,31 @@ import type {
   TTextViewerRegistrySlice,
 } from "./src/components/text-viewer/text-viewer.types";
 
-export { ConflictModal, ExcalidrawViewer, FsViewer, HtmlViewer, ImageViewer, MarkdownViewer, SettingsModal, TabsBar, TextViewer };
+export {
+  ConflictModal,
+  ExcalidrawViewer,
+  FolderViewer,
+  FsViewer,
+  HtmlViewer,
+  ImageViewer,
+  MarkdownViewer,
+  SettingsModal,
+  TabToolbar,
+  TabsBar,
+  TextViewer,
+};
 export type {
   TConflict,
   TConflictModalProps,
   TConflictModalRegistrySlice,
   TExcalidrawViewerProps,
   TExcalidrawViewerRegistrySlice,
+  TFolderEntryStats,
+  TFolderSort,
+  TFolderSortColumn,
+  TFolderSortDirection,
+  TFolderViewerProps,
+  TFolderViewerRegistrySlice,
   TFsDraft,
   TFsSearch,
   TFsSearchMatch,
@@ -66,6 +99,9 @@ export type {
   TSettingsModalRegistrySlice,
   TTab,
   TTabSaveState,
+  TTabToolbarProps,
+  TTabToolbarStatus,
+  TTabToolbarStatusTone,
   TTabsBarProps,
   TTabsBarRegistrySlice,
   TTextViewerProps,

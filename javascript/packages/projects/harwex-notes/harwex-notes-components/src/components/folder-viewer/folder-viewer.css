@@ -1,0 +1,231 @@
+/* The viewer reads the host's semantic tokens (--color-*) and falls back to the light
+   palette when a host defines none. Every value the rules use is a --folder-* token, so a
+   host that wants a different look overrides those on .folder-viewer instead of the rules. */
+.folder-viewer {
+  --folder-bg: var(--color-surface, #ffffff);
+  --folder-border: var(--color-border, #d9d7d1);
+  --folder-row-hover-bg: var(--color-surface-sunken, #f1f0ec);
+  --folder-text: var(--color-text, #1d1c1a);
+  --folder-text-muted: var(--color-text-muted, #6f6c65);
+  --folder-text-faint: var(--color-text-faint, #9a968d);
+  --folder-link: var(--color-accent, #3b6ea5);
+  --folder-accent: var(--color-accent, #3b6ea5);
+  --folder-danger: var(--color-danger, #a63d33);
+  --folder-icon-parent: var(--color-kind-folder, #cf9432);
+  --folder-icon-folder: var(--color-kind-folder, #cf9432);
+  --folder-icon-file: var(--color-text-muted, #6f6c65);
+  --folder-icon-markdown: var(--color-kind-markdown, #3b6ea5);
+  --folder-icon-text: var(--color-kind-text, #6f6c65);
+  --folder-icon-sketch: var(--color-kind-sketch, #7b52c4);
+  --folder-icon-image: var(--color-kind-image, #2f8a5b);
+  --folder-icon-html: var(--color-kind-html, #c2573a);
+
+  --folder-padding: 16px 20px 24px;
+  --folder-border-width: 1px;
+  --folder-font-size: 13px;
+  --folder-title-font-size: 20px;
+  --folder-title-font-weight: 600;
+  --folder-title-padding: 0 0 10px;
+  --folder-title-margin: 0 0 12px;
+  --folder-table-max-width: 100%;
+  --folder-head-font-size: 12px;
+  --folder-head-font-weight: 600;
+  --folder-head-padding: 4px 12px 6px;
+  --folder-cell-padding: 2px 12px;
+  --folder-row-radius: 4px;
+  --folder-link-gap: 6px;
+  --folder-link-padding: 2px 4px;
+  --folder-link-radius: 4px;
+  --folder-icon-size: 14px;
+  --folder-sort-arrow-size: 10px;
+  --folder-sort-gap: 4px;
+  --folder-name-max-width: 48ch;
+  --folder-message-padding: 8px 0;
+  --folder-focus-width: 2px;
+  --folder-focus-offset: 1px;
+
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--folder-padding);
+  background: var(--folder-bg);
+  color: var(--folder-text);
+  font-size: var(--folder-font-size);
+}
+
+/* A host without a box-sizing reset would let the padded root overflow its pane. */
+.folder-viewer,
+.folder-viewer * {
+  box-sizing: border-box;
+}
+
+.folder-viewer__title {
+  margin: var(--folder-title-margin);
+  padding: var(--folder-title-padding);
+  border-bottom: var(--folder-border-width) solid var(--folder-border);
+  font-size: var(--folder-title-font-size);
+  font-weight: var(--folder-title-font-weight);
+  overflow-wrap: anywhere;
+}
+
+.folder-viewer__crumb {
+  padding: 0;
+  background: none;
+  border: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.folder-viewer__crumb:hover {
+  color: var(--folder-link);
+  text-decoration: underline;
+}
+
+.folder-viewer__crumb:focus-visible,
+.folder-viewer__sort:focus-visible,
+.folder-viewer__link:focus-visible {
+  outline: var(--folder-focus-width) solid var(--folder-accent);
+  outline-offset: var(--folder-focus-offset);
+}
+
+.folder-viewer__table {
+  max-width: var(--folder-table-max-width);
+  border-collapse: collapse;
+}
+
+.folder-viewer__head {
+  padding: var(--folder-head-padding);
+  font-size: var(--folder-head-font-size);
+  font-weight: var(--folder-head-font-weight);
+  white-space: nowrap;
+}
+
+.folder-viewer__head--name {
+  text-align: left;
+}
+
+.folder-viewer__head--size,
+.folder-viewer__head--modified {
+  text-align: right;
+}
+
+.folder-viewer__sort {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--folder-sort-gap);
+  padding: 0;
+  background: none;
+  border: 0;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+}
+
+.folder-viewer__sort:hover {
+  text-decoration: underline;
+}
+
+.folder-viewer__sort-arrow {
+  width: var(--folder-sort-arrow-size);
+  height: var(--folder-sort-arrow-size);
+}
+
+.folder-viewer__row:hover {
+  background: var(--folder-row-hover-bg);
+}
+
+.folder-viewer__cell {
+  padding: var(--folder-cell-padding);
+  white-space: nowrap;
+}
+
+.folder-viewer__cell--size,
+.folder-viewer__cell--modified {
+  text-align: right;
+  color: var(--folder-text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.folder-viewer__link {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--folder-link-gap);
+  max-width: 100%;
+  padding: var(--folder-link-padding);
+  background: none;
+  border: 0;
+  border-radius: var(--folder-link-radius);
+  font: inherit;
+  color: var(--folder-link);
+  text-align: left;
+  cursor: pointer;
+}
+
+.folder-viewer__link:hover .folder-viewer__name {
+  text-decoration: underline;
+}
+
+.folder-viewer__name {
+  max-width: var(--folder-name-max-width);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.folder-viewer__icon-slot {
+  display: inline-flex;
+  flex: 0 0 auto;
+  width: var(--folder-icon-size);
+  height: var(--folder-icon-size);
+  color: var(--folder-icon-file);
+}
+
+.folder-viewer__icon-slot svg,
+.folder-viewer__icon {
+  width: var(--folder-icon-size);
+  height: var(--folder-icon-size);
+  flex: 0 0 auto;
+}
+
+.folder-viewer__icon--parent {
+  color: var(--folder-icon-parent);
+}
+
+/* The fs-viewer icons colour themselves from that component's stylesheet, which this
+   viewer does not load, so the viewer colours them itself. */
+.folder-viewer__icon-slot .fs-viewer__icon--folder {
+  color: var(--folder-icon-folder);
+}
+
+.folder-viewer__icon-slot .fs-viewer__icon--markdown {
+  color: var(--folder-icon-markdown);
+}
+
+.folder-viewer__icon-slot .fs-viewer__icon--text {
+  color: var(--folder-icon-text);
+}
+
+.folder-viewer__icon-slot .fs-viewer__icon--sketch {
+  color: var(--folder-icon-sketch);
+}
+
+.folder-viewer__icon-slot .fs-viewer__icon--image {
+  color: var(--folder-icon-image);
+}
+
+.folder-viewer__icon-slot .fs-viewer__icon--html {
+  color: var(--folder-icon-html);
+}
+
+.folder-viewer__message {
+  margin: 0;
+  padding: var(--folder-message-padding);
+  color: var(--folder-text-faint);
+}
+
+.folder-viewer__message--error {
+  color: var(--folder-danger);
+}
