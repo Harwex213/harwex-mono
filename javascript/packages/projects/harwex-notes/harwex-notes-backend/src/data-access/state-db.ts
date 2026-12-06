@@ -1,29 +1,19 @@
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { hasPathSet } from "../utils/path.js";
 
 // The folder inside the vault that holds the app's own files. It is hidden from the tree.
 const STATE_DIR_NAME = ".harwex-notes";
 const STATE_DB_FILE_NAME = "state.sqlite";
 const IN_MEMORY_DB = ":memory:";
 
-type TStateDbLocationInput = {
-  stateDbPath: string | undefined;
-  vaultPath: string | undefined;
-};
-
-const isSet = (value: string | undefined): value is string => {
-  return value !== undefined && value.length > 0;
-};
-
-// `STATE_DB_PATH` wins. A real vault keeps its state next to its content, so moving the
-// vault folder moves the state with it. The in-memory sample vault keeps nothing.
-const readStateDbLocation = ({ stateDbPath, vaultPath }: TStateDbLocationInput): string => {
-  if (isSet(stateDbPath)) {
+const resolveStateDbLocation = (stateDbPath: string | undefined, vaultPath: string | undefined): string => {
+  if (hasPathSet(stateDbPath)) {
     return stateDbPath;
   }
 
-  if (isSet(vaultPath)) {
+  if (hasPathSet(vaultPath)) {
     return path.join(path.resolve(vaultPath), STATE_DIR_NAME, STATE_DB_FILE_NAME);
   }
 
@@ -93,4 +83,4 @@ const openStateDb = (location: string): DatabaseSync => {
   return db;
 };
 
-export { STATE_DIR_NAME, openStateDb, readStateDbLocation };
+export { STATE_DIR_NAME, openStateDb, resolveStateDbLocation };

@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
-import { RAW_URL_PREFIX, readRawFile } from "./service/raw-service.js";
-import type { FsDataAccess } from "./data-access/fs-data-access.types.js";
+import { RAW_URL_PREFIX, readRawFile } from "../service/raw-service.js";
+import type { FsDataAccess } from "../data-access/fs-data-access.types.js";
 
 const RAW_MIME_TYPES: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8",

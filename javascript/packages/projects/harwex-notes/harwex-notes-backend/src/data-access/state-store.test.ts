@@ -7,10 +7,10 @@ import type { TFsNode } from "@hw/harwex-notes-protocol";
 import { FsDataAccess } from "./fs-data-access.js";
 import { createMemoryVaultFs } from "./memory-vault-fs.js";
 import { SAMPLE_VAULT, SAMPLE_VAULT_PATH } from "./sample-vault.js";
-import { STATE_DIR_NAME, openStateDb, readStateDbLocation } from "./state-db.js";
+import { STATE_DIR_NAME, openStateDb, resolveStateDbLocation } from "./state-db.js";
 import { StateStore } from "./state-store.js";
 import { deleteNode, moveNode, renameNode } from "../service/fs-service.js";
-import type { TContext } from "../trpc.js";
+import type { TContext } from "../core/trpc.js";
 
 let store: StateStore;
 
@@ -20,12 +20,12 @@ beforeEach(() => {
 
 describe("readStateDbLocation", () => {
   it("prefers STATE_DB_PATH, then the vault, then memory", () => {
-    assert.equal(readStateDbLocation({ stateDbPath: "/tmp/x.sqlite", vaultPath: "/vault" }), "/tmp/x.sqlite");
+    assert.equal(resolveStateDbLocation({ stateDbPath: "/tmp/x.sqlite", vaultPath: "/vault" }), "/tmp/x.sqlite");
     assert.equal(
-      readStateDbLocation({ stateDbPath: undefined, vaultPath: "/vault" }),
+      resolveStateDbLocation({ stateDbPath: undefined, vaultPath: "/vault" }),
       path.join("/vault", STATE_DIR_NAME, "state.sqlite")
     );
-    assert.equal(readStateDbLocation({ stateDbPath: "", vaultPath: "" }), ":memory:");
+    assert.equal(resolveStateDbLocation({ stateDbPath: "", vaultPath: "" }), ":memory:");
   });
 });
 

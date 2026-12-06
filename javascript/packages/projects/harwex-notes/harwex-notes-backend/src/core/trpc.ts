@@ -1,7 +1,7 @@
 import { initTRPC } from "@trpc/server";
-import type { FsDataAccess } from "./data-access/fs-data-access.types.js";
-import type { StateStore } from "./data-access/state-store.js";
-import type { TVaultChanges } from "./service/sync-service.js";
+import type { FsDataAccess } from "../data-access/fs-data-access.types.js";
+import type { StateStore } from "../data-access/state-store.js";
+import type { TVaultChanges } from "../service/sync-service.js";
 
 type TContext = {
   dataAccess: FsDataAccess;

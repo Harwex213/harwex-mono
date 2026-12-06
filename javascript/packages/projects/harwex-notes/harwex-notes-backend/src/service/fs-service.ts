@@ -18,7 +18,7 @@ import { readFileKind } from "../data-access/fs-data-access.js";
 import type { FsDataAccess } from "../data-access/fs-data-access.types.js";
 import { buildRawUrl } from "./raw-service.js";
 import { fetchSetting, followPathChange, followPathRemoval, readNodePath } from "./state-service.js";
-import type { TContext } from "../trpc.js";
+import type { TContext } from "../core/trpc.js";
 import type {
   TCreateNode,
   TDeleteNode,

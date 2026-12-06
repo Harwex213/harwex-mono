@@ -13,7 +13,7 @@ import { StateStore } from "../data-access/state-store.js";
 import { createNode, fetchDocument, restoreDocument, updateDocument } from "./fs-service.js";
 import { createVaultChanges, startVaultSync } from "./sync-service.js";
 import type { TVaultWatcher } from "../data-access/vault-watcher.js";
-import type { TContext } from "../trpc.js";
+import type { TContext } from "../core/trpc.js";
 
 const QUIET_MS = 60;
 // Real file system events arrive with some delay (FSEvents on macOS batches them).

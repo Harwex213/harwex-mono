@@ -1,4 +1,4 @@
-import { router } from "../trpc.js";
+import { router } from "../core/trpc.js";
 import { fsRouter } from "./fs.js";
 import { stateRouter } from "./state.js";
 

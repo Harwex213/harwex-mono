@@ -10,7 +10,7 @@ import type {
   TSearchContentInput,
   TSearchContentResult,
 } from "@hw/harwex-notes-protocol";
-import type { TContext } from "../trpc.js";
+import type { TContext } from "../core/trpc.js";
 
 // Turns the decoded text of a file into the text that search looks at. Returning null
 // means the file matches on its name alone (SRCH-7).

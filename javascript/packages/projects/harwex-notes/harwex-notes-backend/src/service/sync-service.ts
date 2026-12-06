@@ -41,8 +41,6 @@ type TStartVaultSyncOptions = {
   watch?: TWatch;
 };
 
-// Watches the vault and publishes what changed. The app's own writes come back from the
-// watcher too; the data access recognises them by their version and drops them (SYNC-9).
 const startVaultSync = (options: TStartVaultSyncOptions): TVaultWatcher => {
   return createVaultWatcher({
     vaultPath: options.vaultPath,
@@ -61,8 +59,6 @@ const startVaultSync = (options: TStartVaultSyncOptions): TVaultWatcher => {
   });
 };
 
-// The changes as an async stream for one subscriber, until `signal` aborts. Changes that
-// arrive while the subscriber is still sending the previous one wait in a queue.
 async function* streamVaultChanges(changes: TVaultChanges, signal: AbortSignal | undefined) {
   const queue: TVaultChange[] = [];
   let wake: (() => void) | null = null;

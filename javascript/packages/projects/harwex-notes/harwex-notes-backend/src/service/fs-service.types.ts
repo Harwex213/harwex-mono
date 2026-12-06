@@ -7,7 +7,7 @@ import type {
   TRestoreDocumentResult,
   TUpdateDocumentResult,
 } from "@hw/harwex-notes-protocol";
-import type { TContext } from "../trpc.js";
+import type { TContext } from "../core/trpc.js";
 
 export type TFetchTree = (ctx: TContext) => Promise<readonly TFsNode[]>;
 

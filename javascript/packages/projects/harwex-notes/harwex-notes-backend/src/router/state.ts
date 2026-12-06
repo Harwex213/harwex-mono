@@ -5,7 +5,7 @@ import {
   settingInputSchema,
   treeStateSchema,
 } from "@hw/harwex-notes-protocol";
-import { publicProcedure, router } from "../trpc.js";
+import { publicProcedure, router } from "../core/trpc.js";
 import {
   fetchNodeState,
   fetchSetting,

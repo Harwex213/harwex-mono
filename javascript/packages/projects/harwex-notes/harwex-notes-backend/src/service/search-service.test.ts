@@ -8,7 +8,7 @@ import { StateStore } from "../data-access/state-store.js";
 import { MAX_SEARCH_FILE_BYTES, searchContent } from "./search-service.js";
 import type { TFsNode } from "@hw/harwex-notes-protocol";
 import type { TMemoryVaultSeed } from "../data-access/memory-vault-fs.js";
-import type { TContext } from "../trpc.js";
+import type { TContext } from "../core/trpc.js";
 
 const VAULT_PATH = "/virtual/search-vault";
 

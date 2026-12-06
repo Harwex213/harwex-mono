@@ -6,7 +6,7 @@ import { createMemoryVaultFs } from "../data-access/memory-vault-fs.js";
 import { SAMPLE_VAULT, SAMPLE_VAULT_PATH } from "../data-access/sample-vault.js";
 import { openStateDb } from "../data-access/state-db.js";
 import { StateStore } from "../data-access/state-store.js";
-import type { TContext } from "../trpc.js";
+import type { TContext } from "../core/trpc.js";
 import { createNode, fetchDocument, updateDocument } from "./fs-service.js";
 import { findNodeByRawPath, RAW_URL_PREFIX, readRawFile } from "./raw-service.js";
 

@@ -1,5 +1,5 @@
 import type { TFsNode, TJsonValue, TTreeState } from "@hw/harwex-notes-protocol";
-import type { TContext } from "../trpc.js";
+import type { TContext } from "../core/trpc.js";
 
 // The state key of a node: its vault-relative path with "/" separators, whatever the OS.
 const readNodePath = (nodes: readonly TFsNode[], nodeId: string): string => {
