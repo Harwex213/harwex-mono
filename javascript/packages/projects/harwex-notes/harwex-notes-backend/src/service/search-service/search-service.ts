@@ -10,11 +10,8 @@ import type {
   TSearchContentInput,
   TSearchContentResult,
 } from "@hw/harwex-notes-protocol";
-import type { TContext } from "../core/trpc.js";
-
-// Turns the decoded text of a file into the text that search looks at. Returning null
-// means the file matches on its name alone (SRCH-7).
-type TSearchStrategy = (text: string) => string | null;
+import type { TDataAccessService } from "../data-access-service/data-access-service.types.js";
+import type { TSearchService, TSearchServiceDeps, TSearchStrategy } from "./search-service.types.js";
 
 // A file larger than this is not read by search and matches on its name alone (SRCH-30).
 // The cap is below the open limit of VAULT-4, so one large file cannot stall a search of
@@ -78,19 +75,19 @@ const decodeSearchText = (bytes: Uint8Array): string | null => {
   }
 };
 
-const countInNode = async (ctx: TContext, node: TFsNode, term: string): Promise<number> => {
+const countInNode = async (dataAccessService: TDataAccessService, node: TFsNode, term: string): Promise<number> => {
   const strategy = readSearchStrategy(node);
   if (strategy === null) {
     return 0;
   }
 
   try {
-    const size = await ctx.dataAccess.readFileSize(node.id);
+    const size = await dataAccessService.readFileSize(node.id);
     if (size > MAX_SEARCH_FILE_BYTES) {
       return 0;
     }
 
-    const text = decodeSearchText(await ctx.dataAccess.readFile(node.id));
+    const text = decodeSearchText(await dataAccessService.readFile(node.id));
     if (text === null) {
       return 0;
     }
@@ -108,10 +105,10 @@ const countInNode = async (ctx: TContext, node: TFsNode, term: string): Promise<
 // Counts the term in each given file. Ids that are no longer in the tree are skipped, so
 // a file deleted mid-search simply drops out (SRCH-15). Search only reads (SRCH-18).
 const searchContent = async (
-  ctx: TContext,
+  dataAccessService: TDataAccessService,
   input: TSearchContentInput
 ): Promise<TSearchContentResult> => {
-  const nodeById = new Map(ctx.dataAccess.tree.map((node) => [node.id, node]));
+  const nodeById = new Map(dataAccessService.tree.map((node) => [node.id, node]));
   const nodes = [...new Set(input.nodeIds)]
     .map((nodeId) => nodeById.get(nodeId))
     .filter((node): node is TFsNode => node !== undefined);
@@ -123,7 +120,7 @@ const searchContent = async (
     while (nextIndex < nodes.length) {
       const index = nextIndex;
       nextIndex += 1;
-      counts[index] = await countInNode(ctx, nodes[index] as TFsNode, input.term);
+      counts[index] = await countInNode(dataAccessService, nodes[index] as TFsNode, input.term);
     }
   };
 
@@ -142,5 +139,10 @@ const searchContent = async (
   return { matches };
 };
 
-export { MAX_SEARCH_FILE_BYTES, STRATEGY_BY_KIND, searchContent };
-export type { TSearchStrategy };
+const createSearchService = (deps: TSearchServiceDeps): TSearchService => {
+  return {
+    searchContent: (input) => searchContent(deps.dataAccessService, input),
+  };
+};
+
+export { MAX_SEARCH_FILE_BYTES, STRATEGY_BY_KIND, createSearchService };

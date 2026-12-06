@@ -2,45 +2,46 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 import type { TFsNode } from "@hw/harwex-notes-protocol";
-import { FsDataAccess } from "./fs-data-access.js";
-import { createMemoryVaultFs } from "./memory-vault-fs.js";
-import { SAMPLE_VAULT, SAMPLE_VAULT_PATH } from "./sample-vault.js";
-import { STATE_DIR_NAME, openStateDb, resolveStateDbLocation } from "./state-db.js";
-import { StateStore } from "./state-store.js";
-import { deleteNode, moveNode, renameNode } from "../service/fs-service.js";
-import type { TContext } from "../core/trpc.js";
+import { STATE_DIR_NAME } from "../../core/constants.js";
+import { SAMPLE_VAULT } from "../../sample-vault/sample-vault.js";
+import { createTestContainer } from "../../di/test-container.js";
+import { IN_MEMORY_DB, createDbService, resolveStateDbLocation } from "../db-service/db-service.js";
+import { createStateService } from "./state-service.js";
+import type { TContext } from "../../core/trpc.js";
+import type { TTestContainer } from "../../di/test-container.js";
+import type { TStateService } from "./state-service.types.js";
 
-let store: StateStore;
+let store: TStateService;
 
 beforeEach(() => {
-  store = new StateStore(openStateDb(":memory:"));
+  store = createStateService({ dbService: createDbService({ location: IN_MEMORY_DB }) });
 });
 
-describe("readStateDbLocation", () => {
+describe("resolveStateDbLocation", () => {
   it("prefers STATE_DB_PATH, then the vault, then memory", () => {
     assert.equal(resolveStateDbLocation({ stateDbPath: "/tmp/x.sqlite", vaultPath: "/vault" }), "/tmp/x.sqlite");
     assert.equal(
       resolveStateDbLocation({ stateDbPath: undefined, vaultPath: "/vault" }),
       path.join("/vault", STATE_DIR_NAME, "state.sqlite")
     );
-    assert.equal(resolveStateDbLocation({ stateDbPath: "", vaultPath: "" }), ":memory:");
+    assert.equal(resolveStateDbLocation({ stateDbPath: "", vaultPath: "" }), IN_MEMORY_DB);
   });
 });
 
-describe("openStateDb", () => {
+describe("createDbService", () => {
   it("creates the folder and keeps the data across reopening", () => {
     const dir = mkdtempSync(path.join(tmpdir(), "harwex-notes-state-"));
     const location = path.join(dir, STATE_DIR_NAME, "state.sqlite");
 
     try {
-      const first = openStateDb(location);
-      new StateStore(first).writeSetting("theme", "dark");
+      const first = createDbService({ location });
+      createStateService({ dbService: first }).writeSetting("theme", "dark");
       first.close();
 
-      const second = openStateDb(location);
-      assert.equal(new StateStore(second).readSetting("theme"), "dark");
+      const second = createDbService({ location });
+      assert.equal(createStateService({ dbService: second }).readSetting("theme"), "dark");
       second.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -119,6 +120,7 @@ describe("path rewriting", () => {
 });
 
 describe("fs-service keeps the state in step", () => {
+  let container: TTestContainer;
   let ctx: TContext;
 
   const byPath = (nodes: readonly TFsNode[], relativePath: string): TFsNode => {
@@ -136,9 +138,9 @@ describe("fs-service keeps the state in step", () => {
   };
 
   beforeEach(async () => {
-    const dataAccess = new FsDataAccess(createMemoryVaultFs(SAMPLE_VAULT_PATH, SAMPLE_VAULT), SAMPLE_VAULT_PATH);
-    await dataAccess.preload();
-    ctx = { dataAccess, stateStore: store };
+    container = await createTestContainer(SAMPLE_VAULT);
+    ctx = container.services;
+    store = ctx.stateService;
 
     store.writeTreeState({
       expandedPaths: ["Projects", "Projects/harwex-notes", "Projects/harwex-notes/notes"],
@@ -147,9 +149,13 @@ describe("fs-service keeps the state in step", () => {
     store.writeNodeState("Projects/harwex-notes/architecture.excalidraw", "viewport", { zoom: 2 });
   });
 
+  afterEach(() => {
+    container.dispose();
+  });
+
   it("renames a folder", async () => {
-    const folder = byPath(ctx.dataAccess.tree, "Projects/harwex-notes");
-    await renameNode(ctx, folder.id, "notes-app");
+    const folder = byPath(ctx.dataAccessService.tree, "Projects/harwex-notes");
+    await ctx.fsService.renameNode(folder.id, "notes-app");
 
     assert.deepEqual(store.readTreeState(), {
       expandedPaths: ["Projects", "Projects/notes-app", "Projects/notes-app/notes"],
@@ -159,23 +165,23 @@ describe("fs-service keeps the state in step", () => {
   });
 
   it("moves a file", async () => {
-    const scene = byPath(ctx.dataAccess.tree, "Projects/harwex-notes/architecture.excalidraw");
-    await moveNode(ctx, scene.id, byPath(ctx.dataAccess.tree, "Inbox").id);
+    const scene = byPath(ctx.dataAccessService.tree, "Projects/harwex-notes/architecture.excalidraw");
+    await ctx.fsService.moveNode(scene.id, byPath(ctx.dataAccessService.tree, "Inbox").id);
 
     assert.deepEqual(store.readNodeState("Inbox/architecture.excalidraw", "viewport"), { zoom: 2 });
     assert.equal(store.readNodeState("Projects/harwex-notes/architecture.excalidraw", "viewport"), null);
   });
 
   it("deletes a folder", async () => {
-    await deleteNode(ctx, byPath(ctx.dataAccess.tree, "Projects/harwex-notes").id);
+    await ctx.fsService.deleteNode(byPath(ctx.dataAccessService.tree, "Projects/harwex-notes").id);
 
     assert.deepEqual(store.readTreeState(), { expandedPaths: ["Projects"], selectedPath: null });
     assert.equal(store.readNodeState("Projects/harwex-notes/architecture.excalidraw", "viewport"), null);
   });
 
   it("leaves the state alone when the file operation is refused", async () => {
-    const scene = byPath(ctx.dataAccess.tree, "Projects/harwex-notes/architecture.excalidraw");
-    await assert.rejects(renameNode(ctx, scene.id, "overview.md"));
+    const scene = byPath(ctx.dataAccessService.tree, "Projects/harwex-notes/architecture.excalidraw");
+    await assert.rejects(ctx.fsService.renameNode(scene.id, "overview.md"));
 
     assert.deepEqual(store.readNodeState("Projects/harwex-notes/architecture.excalidraw", "viewport"), { zoom: 2 });
   });

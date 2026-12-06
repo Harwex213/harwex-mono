@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
-import type { TVaultEntry, TVaultEntryKind, TVaultFs } from "./vault-fs.types.js";
+import type { TVaultEntry, TVaultEntryKind, TVaultService } from "./vault-service.types.js";
 
 type TDirentLike = {
   isFile: () => boolean;
@@ -20,7 +20,7 @@ const readEntryKind = (entry: TDirentLike): TVaultEntryKind => {
   return "other";
 };
 
-const createNodeVaultFs = (): TVaultFs => {
+const createVaultService = (): TVaultService => {
   const readDir = async (dirPath: string): Promise<readonly TVaultEntry[]> => {
     // `withFileTypes` reports a symlink as a symlink, not as its target, so a link
     // pointing outside the vault is never followed.
@@ -84,4 +84,4 @@ const createNodeVaultFs = (): TVaultFs => {
   return { readDir, fileSize, fileVersion, readFile, writeFile, makeDir, rename, remove };
 };
 
-export { createNodeVaultFs };
+export { createVaultService };

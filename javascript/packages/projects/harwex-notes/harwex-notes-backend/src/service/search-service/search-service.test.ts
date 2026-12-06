@@ -1,16 +1,12 @@
 import assert from "node:assert/strict";
-import { beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it } from "node:test";
 import { countTermOccurrences, readExcalidrawSearchText, readHtmlSearchText } from "@hw/harwex-notes-protocol";
-import { FsDataAccess } from "../data-access/fs-data-access.js";
-import { createMemoryVaultFs } from "../data-access/memory-vault-fs.js";
-import { openStateDb } from "../data-access/state-db.js";
-import { StateStore } from "../data-access/state-store.js";
-import { MAX_SEARCH_FILE_BYTES, searchContent } from "./search-service.js";
+import { createTestContainer } from "../../di/test-container.js";
+import { MAX_SEARCH_FILE_BYTES } from "./search-service.js";
 import type { TFsNode } from "@hw/harwex-notes-protocol";
-import type { TMemoryVaultSeed } from "../data-access/memory-vault-fs.js";
-import type { TContext } from "../core/trpc.js";
-
-const VAULT_PATH = "/virtual/search-vault";
+import type { TContext } from "../../core/trpc.js";
+import type { TTestContainer } from "../../di/test-container.js";
+import type { TVaultSeed } from "../../sample-vault/sample-vault.js";
 
 const textElement = (id: string, text: string, extra: Record<string, unknown> = {}) => {
   return { id, type: "text", text, originalText: text, strokeColor: "#1e1e1e", ...extra };
@@ -43,7 +39,7 @@ const PAGE = [
   "</body></html>",
 ].join("\n");
 
-const SEED: TMemoryVaultSeed = {
+const SEED: TVaultSeed = {
   "notes/fruit.md": "# Kiwi\n\nA kiwi is a fruit. **KIWI**!\n",
   "notes/plain.txt": "kiwi kiwi kiwi\n",
   "notes/none.md": "Nothing here.\n",
@@ -58,6 +54,7 @@ const SEED: TMemoryVaultSeed = {
   "node_modules/pkg/readme.md": "kiwi",
 };
 
+let container: TTestContainer;
 let ctx: TContext;
 
 const idOf = (relativePath: string): string => {
@@ -66,7 +63,7 @@ const idOf = (relativePath: string): string => {
 
   for (const segment of relativePath.split("/")) {
     const parentOfSegment: string | null = parentId;
-    const node: TFsNode | undefined = ctx.dataAccess.tree.find((candidate) => {
+    const node: TFsNode | undefined = ctx.dataAccessService.tree.find((candidate) => {
       return candidate.parentId === parentOfSegment && candidate.name === segment;
     });
     assert.ok(node, `"${relativePath}" is missing at "${segment}"`);
@@ -78,15 +75,18 @@ const idOf = (relativePath: string): string => {
 };
 
 const countIn = async (relativePath: string, term = "kiwi"): Promise<number> => {
-  const { matches } = await searchContent(ctx, { term, nodeIds: [idOf(relativePath)] });
+  const { matches } = await ctx.searchService.searchContent({ term, nodeIds: [idOf(relativePath)] });
 
   return matches[0]?.count ?? 0;
 };
 
 beforeEach(async () => {
-  const dataAccess = new FsDataAccess(createMemoryVaultFs(VAULT_PATH, SEED), VAULT_PATH);
-  await dataAccess.preload();
-  ctx = { dataAccess, stateStore: new StateStore(openStateDb(":memory:")) };
+  container = await createTestContainer(SEED);
+  ctx = container.services;
+});
+
+afterEach(() => {
+  container.dispose();
 });
 
 describe("countTermOccurrences", () => {
@@ -178,8 +178,8 @@ describe("files that cannot be opened (SRCH-7)", () => {
 
 describe("searchContent", () => {
   it("answers with a count for every matching file and skips the rest", async () => {
-    const nodeIds = ctx.dataAccess.tree.map((node) => node.id);
-    const { matches } = await searchContent(ctx, { term: "KIWI", nodeIds });
+    const nodeIds = ctx.dataAccessService.tree.map((node) => node.id);
+    const { matches } = await ctx.searchService.searchContent({ term: "KIWI", nodeIds });
     const countById = new Map(matches.map((match) => [match.nodeId, match.count]));
 
     assert.equal(countById.get(idOf("notes/fruit.md")), 3);
@@ -190,19 +190,19 @@ describe("searchContent", () => {
   });
 
   it("skips ids that are not in the tree, such as a file deleted mid-search", async () => {
-    const { matches } = await searchContent(ctx, { term: "kiwi", nodeIds: ["gone", idOf("notes/plain.txt")] });
+    const { matches } = await ctx.searchService.searchContent({ term: "kiwi", nodeIds: ["gone", idOf("notes/plain.txt")] });
 
     assert.deepEqual(matches, [{ nodeId: idOf("notes/plain.txt"), count: 3 }]);
   });
 
   it("never searches an excluded folder (SRCH-8)", () => {
-    assert.equal(ctx.dataAccess.tree.some((node) => node.name === "node_modules"), false);
+    assert.equal(ctx.dataAccessService.tree.some((node) => node.name === "node_modules"), false);
   });
 
   it("does not change any file (SRCH-18)", async () => {
-    const before = await ctx.dataAccess.readFile(idOf("notes/fruit.md"));
-    await searchContent(ctx, { term: "kiwi", nodeIds: [idOf("notes/fruit.md")] });
+    const before = await ctx.dataAccessService.readFile(idOf("notes/fruit.md"));
+    await ctx.searchService.searchContent({ term: "kiwi", nodeIds: [idOf("notes/fruit.md")] });
 
-    assert.deepEqual(await ctx.dataAccess.readFile(idOf("notes/fruit.md")), before);
+    assert.deepEqual(await ctx.dataAccessService.readFile(idOf("notes/fruit.md")), before);
   });
 });

@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
-import { RAW_URL_PREFIX, readRawFile } from "../service/raw-service.js";
-import type { FsDataAccess } from "../data-access/fs-data-access.types.js";
+import { RAW_URL_PREFIX } from "../service/raw-service/raw-service.js";
+import type { TRawService } from "../service/raw-service/raw-service.types.js";
 
 const RAW_MIME_TYPES: Readonly<Record<string, string>> = {
   ".html": "text/html; charset=utf-8",
@@ -45,7 +45,7 @@ const sendStatus = (res: ServerResponse, status: number, message: string) => {
 
 // Answers `GET /api/raw/<vault-relative path>` with the bytes of that file. Returns false
 // when the request is not for the raw route, so the caller passes it on.
-const createRawMiddleware = (dataAccess: FsDataAccess): TRawMiddleware => {
+const createRawMiddleware = (rawService: TRawService): TRawMiddleware => {
   const prefix = `${RAW_URL_PREFIX}/`;
 
   return (req, res) => {
@@ -63,7 +63,7 @@ const createRawMiddleware = (dataAccess: FsDataAccess): TRawMiddleware => {
 
     const rawPath = url.pathname.slice(prefix.length);
 
-    void readRawFile(dataAccess, rawPath).then(
+    void rawService.readRawFile(rawPath).then(
       (file) => {
         if (file === null) {
           sendStatus(res, 404, "Not found");

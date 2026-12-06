@@ -1,41 +1,11 @@
 import type { TFsNode } from "@hw/harwex-notes-protocol";
-import type { FsDataAccess } from "../data-access/fs-data-access.types.js";
+import type { TRawFile, TRawService, TRawServiceDeps } from "./raw-service.types.js";
 
 // Raw vault files are served over plain HTTP under this prefix, by their path inside the
 // vault. An image or an HTML page is shown by the browser itself, and the relative assets
 // of a page resolve against the URL of the page (HTML-2).
 const RAW_URL_PREFIX = "/api/raw";
 
-type TRawFile = {
-  name: string;
-  bytes: Uint8Array;
-};
-
-const readRawPath = (nodes: readonly TFsNode[], nodeId: string): string[] => {
-  const byId = new Map(nodes.map((node) => [node.id, node]));
-  const segments: string[] = [];
-  let currentId: string | null = nodeId;
-
-  while (currentId !== null) {
-    const node = byId.get(currentId);
-    if (node === undefined) {
-      throw new Error(`No node was found for "${currentId}"`);
-    }
-
-    segments.unshift(node.name);
-    currentId = node.parentId;
-  }
-
-  return segments;
-};
-
-// Every load gets a fresh query, so a reload of the document re-renders the file even when
-// the browser holds an older copy (HTML-6).
-const buildRawUrl = (nodes: readonly TFsNode[], nodeId: string): string => {
-  const encoded = readRawPath(nodes, nodeId).map((segment) => encodeURIComponent(segment));
-
-  return `${RAW_URL_PREFIX}/${encoded.join("/")}?v=${Date.now().toString(36)}`;
-};
 
 const isSafeSegment = (segment: string) => {
   return (
@@ -81,16 +51,27 @@ const findNodeByRawPath = (nodes: readonly TFsNode[], rawPath: string): TFsNode 
   return found;
 };
 
-const readRawFile = async (dataAccess: FsDataAccess, rawPath: string): Promise<TRawFile | null> => {
-  const node = findNodeByRawPath(dataAccess.tree, rawPath);
-  if (node === null || node.kind === "folder") {
-    return null;
-  }
+const createRawService = (deps: TRawServiceDeps): TRawService => {
+  const { dataAccessService } = deps;
 
-  const bytes = await dataAccess.readFile(node.id);
+  const buildRawUrl = (nodeId: string): string => {
+    const encoded = dataAccessService.readNodeSegments(dataAccessService.tree, nodeId).map((segment) => encodeURIComponent(segment));
 
-  return { name: node.name, bytes };
+    return `${RAW_URL_PREFIX}/${encoded.join("/")}?v=${Date.now().toString(36)}`;
+  };
+
+  const readRawFile = async (rawPath: string): Promise<TRawFile | null> => {
+    const node = findNodeByRawPath(dataAccessService.tree, rawPath);
+    if (node === null || node.kind === "folder") {
+      return null;
+    }
+
+    const bytes = await dataAccessService.readFile(node.id);
+
+    return { name: node.name, bytes };
+  };
+
+  return { buildRawUrl, readRawFile };
 };
 
-export { RAW_URL_PREFIX, buildRawUrl, findNodeByRawPath, readRawFile };
-export type { TRawFile };
+export { RAW_URL_PREFIX, createRawService, findNodeByRawPath };

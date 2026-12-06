@@ -1,15 +1,8 @@
 import { initTRPC } from "@trpc/server";
-import type { FsDataAccess } from "../data-access/fs-data-access.types.js";
-import type { StateStore } from "../data-access/state-store.js";
-import type { TVaultChanges } from "../service/sync-service.js";
+import type { TServices } from "../di/container.js";
 
-type TContext = {
-  dataAccess: FsDataAccess;
-  stateStore: StateStore;
-  // Changes made to the vault outside the app. Absent where nothing watches the vault,
-  // such as the in-memory sample vault and the tests.
-  vaultChanges?: TVaultChanges;
-};
+// A procedure gets every service of the container and calls the one it needs.
+type TContext = TServices;
 
 // The change stream is a server-sent event stream. A ping every few seconds keeps proxies
 // from closing an idle stream, and lets the client notice a backend that went away

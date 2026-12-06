@@ -1,56 +1,39 @@
 import { createHTTPServer } from "@trpc/server/adapters/standalone";
-import path from "node:path";
 
 import type { TContext } from "./core/trpc.js";
 import { API_PREFIX } from "./core/constants.js";
 import { getEnvs } from "./core/env-params.js";
 import { isOpaqueOriginAssetLoad, isSameOriginRequest } from "./core/origin-guard.js";
 
+import { createContainer } from "./di/container.js";
+import type { TContainer } from "./di/container.js";
+
 import { createRawMiddleware } from "./middleware/raw-middleware.js";
 import { createStaticMiddleware } from "./middleware/static-middleware.js";
 
-import { FsDataAccess } from "./data-access/fs-data-access.js";
-import { createMemoryVaultFs } from "./data-access/memory-vault-fs.js";
-import { createNodeVaultFs } from "./data-access/node-vault-fs.js";
-import { SAMPLE_VAULT, SAMPLE_VAULT_PATH } from "./data-access/sample-vault.js";
-import { openStateDb, resolveStateDbLocation } from "./data-access/state-db.js";
-import { StateStore } from "./data-access/state-store.js";
+import { appRouter } from "./router/app-router.js";
 
-import { appRouter } from "./router/index.js";
+import { RAW_URL_PREFIX } from "./service/raw-service/raw-service.js";
 
-import { RAW_URL_PREFIX } from "./service/raw-service.js";
-import { createVaultChanges, startVaultSync } from "./service/sync-service.js";
-
-import { hasPathSet } from "./utils/path.js";
-
-const createDataAcess = (vaultPath: string | undefined): FsDataAccess => {
-  const hasPassedVaultPath = vaultPath === undefined || vaultPath.length === 0;
-
-  if (!hasPathSet(vaultPath)) {
-    console.log("VAULT_PATH is not set: serving the in-memory sample vault");
-    
-    const vaultFs = createMemoryVaultFs(SAMPLE_VAULT_PATH, SAMPLE_VAULT);
-
-    return new FsDataAccess(vaultFs, SAMPLE_VAULT_PATH);
-  }
-
-  const vaultFs = createNodeVaultFs();
-
-  return new FsDataAccess(vaultFs, vaultPath);
-}
-
-const createStateStore = (stateDbLocation: string): StateStore => {
+const openContainer = async (options: Parameters<typeof createContainer>[0]): Promise<TContainer> => {
   try {
-    const database = openStateDb(stateDbLocation);
-  
-    return new StateStore(database);
+    return await createContainer(options);
   } catch (error) {
-    console.error(`Cannot open the state database at ${stateDbLocation}: ${error instanceof Error ? error.message : String(error)}`);
-    console.error("UI state is kept in memory until the next start");
+    console.error(`Cannot open the vault: ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  }
+};
 
-    const database = openStateDb(":memory:");
+// The temp copy of the sample vault is removed on the way out.
+const disposeOnExit = (container: TContainer) => {
+  process.once("exit", () => {
+    container.dispose();
+  });
 
-    return new StateStore(database);
+  for (const signal of ["SIGINT", "SIGTERM"] as const) {
+    process.once(signal, () => {
+      process.exit(0);
+    });
   }
 };
 
@@ -62,19 +45,21 @@ const main = async () => {
     staticDir,
   } = getEnvs();
 
-  const dataAccess = createDataAcess(vaultPath);
+  const container = await openContainer({ vaultPath, stateDbPath });
+  const { services } = container;
 
-  const stateDbLocation = resolveStateDbLocation(stateDbPath, vaultPath);
-  const stateStore = createStateStore(stateDbLocation);
+  disposeOnExit(container);
 
-  const vaultChanges = createVaultChanges();
+  if (container.isSampleVault) {
+    console.log(`VAULT_PATH is not set: serving a copy of the sample vault from ${container.vaultPath}`);
+  }
 
   const serveStatic = createStaticMiddleware({ rootDir: staticDir, apiPrefix: API_PREFIX });
-  const serveRaw = createRawMiddleware(dataAccess);
+  const serveRaw = createRawMiddleware(services.rawService);
 
   const server = createHTTPServer({
     router: appRouter,
-    createContext: (): TContext => ({ dataAccess, stateStore, vaultChanges }),
+    createContext: (): TContext => services,
     basePath: `${API_PREFIX}/`,
     middleware: (req, res, next) => {
       const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
@@ -101,22 +86,13 @@ const main = async () => {
     },
   });
 
-  try {
-    await dataAccess.preload();
-  } catch (error) {
-    console.error(`Cannot open the vault: ${error instanceof Error ? error.message : String(error)}`);
-    process.exit(1);
-  }
-
-  if (hasPathSet(vaultPath)) {
-    startVaultSync({ dataAccess, vaultPath: path.resolve(vaultPath), changes: vaultChanges });
-  }
+  services.syncService.start();
 
   server.listen(port, () => {
     console.log(`harwex-notes-backend listening on http://localhost:${port}`);
     console.log(`  api:    http://localhost:${port}${API_PREFIX}`);
     console.log(`  static: ${staticDir}`);
-    console.log(`  state:  ${stateDbLocation}`);
+    console.log(`  state:  ${services.dbService.location}`);
   });
 };
 

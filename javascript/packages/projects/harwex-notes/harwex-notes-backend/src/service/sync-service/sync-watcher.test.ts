@@ -1,11 +1,15 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import path from "node:path";
-import { isIgnoredRelativePath } from "./fs-data-access.js";
-import { createVaultWatcher } from "./vault-watcher.js";
-import type { TWatch, TWatchBatch } from "./vault-watcher.js";
+import { createDataAccessService } from "../data-access-service/data-access-service.js";
+import { createVaultService } from "../vault-service/vault-service.js";
+import { createVaultWatcher } from "./sync-service.js";
+import type { TWatch, TWatchBatch } from "./sync-service.types.js";
 
 const QUIET_MS = 40;
+
+// The ignore rules of the vault. The service is never preloaded: the test only needs its rules.
+const { isIgnoredRelativePath } = createDataAccessService({ vaultService: createVaultService(), vaultPath: "/vault" });
 const MAX_WAIT_MS = 120;
 
 const wait = (ms: number) => new Promise<void>((resolve) => {

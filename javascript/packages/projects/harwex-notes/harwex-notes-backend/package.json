@@ -6,7 +6,7 @@
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
-    "./router": "./src/router/index.ts"
+    "./router": "./src/router/app-router.ts"
   },
   "scripts": {
     "dev": "tsx watch src/index.ts",

@@ -7,6 +7,8 @@ const appRouter = router({
   state: stateRouter,
 });
 
+// The frontend takes the api types from here, through the "./router" export of the
+// package. The file has no side effects, unlike src/index.ts.
 type AppRouter = typeof appRouter;
 
 export { appRouter };

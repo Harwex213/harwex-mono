@@ -5,7 +5,9 @@ type TVaultEntry = {
   kind: TVaultEntryKind;
 };
 
-type TVaultFs = {
+// The disk under the vault. Every path is absolute. The service knows nothing about the
+// tree or node ids: that is data-access-service.
+type TVaultService = {
   readDir: (path: string) => Promise<readonly TVaultEntry[]>;
   fileSize: (path: string) => Promise<number>;
   // A token that changes whenever the file content may have changed. Two reads that
@@ -18,4 +20,8 @@ type TVaultFs = {
   remove: (path: string) => Promise<void>;
 };
 
-export type { TVaultEntry, TVaultEntryKind, TVaultFs };
+export type {
+  TVaultEntryKind,
+  TVaultEntry,
+  TVaultService,
+};

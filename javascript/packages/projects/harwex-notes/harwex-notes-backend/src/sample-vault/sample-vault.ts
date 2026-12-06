@@ -1,9 +1,28 @@
-import type { TMemoryVaultSeed } from "./memory-vault-fs.js";
+import { mkdirSync, writeFileSync } from "node:fs";
+import path from "node:path";
+
+// The content of a vault: a "/"-separated relative path per entry, text or bytes for a
+// file, `null` for an empty folder. Parent folders are created on the way.
+type TVaultSeed = Readonly<Record<string, string | Uint8Array | null>>;
+
+const writeVaultSeed = (vaultPath: string, seed: TVaultSeed): void => {
+  for (const [relativePath, content] of Object.entries(seed)) {
+    const target = path.join(vaultPath, ...relativePath.split("/"));
+
+    if (content === null) {
+      mkdirSync(target, { recursive: true });
+      continue;
+    }
+
+    mkdirSync(path.dirname(target), { recursive: true });
+    writeFileSync(target, content);
+  }
+};
 
 // A vault that satisfies the conformance walk of the spec: one file of every supported
 // kind, one unsupported file, folders nested three deep, and generated folders that must
-// stay hidden (VAULT-8).
-const SAMPLE_VAULT_PATH = "/virtual/vault";
+// stay hidden (VAULT-8). Without VAULT_PATH the backend serves a copy of it from a temp
+// folder.
 
 const SAMPLE_SKETCH = {
   type: "excalidraw",
@@ -86,7 +105,7 @@ const SAMPLE_SITE_CSS = "body {\n  font-family: sans-serif;\n  background: #fff8
 const SAMPLE_SITE_JS =
   "document.getElementById(\"script-status\").textContent = \"The script ran.\";\n";
 
-const SAMPLE_VAULT: TMemoryVaultSeed = {
+const SAMPLE_VAULT: TVaultSeed = {
   "Projects/harwex-notes/overview.md": "# harwex-notes\n\nA local-first notebook.\n",
   "Projects/harwex-notes/architecture.excalidraw": JSON.stringify(SAMPLE_SKETCH, null, 2),
   "Projects/harwex-notes/notes/todo.txt": "- wire the real vault\r\n- search\r\n",
@@ -110,4 +129,5 @@ const SAMPLE_VAULT: TMemoryVaultSeed = {
   ".git/HEAD": "ref: refs/heads/main\n",
 };
 
-export { SAMPLE_VAULT, SAMPLE_VAULT_PATH };
+export { SAMPLE_VAULT, writeVaultSeed };
+export type { TVaultSeed };

@@ -1,19 +1,13 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
-import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { TRPCError } from "@trpc/server";
 import type { TFsNode, TVaultChange } from "@hw/harwex-notes-protocol";
-import { FsDataAccess } from "../data-access/fs-data-access.js";
-import { createMemoryVaultFs } from "../data-access/memory-vault-fs.js";
-import { createNodeVaultFs } from "../data-access/node-vault-fs.js";
-import { openStateDb } from "../data-access/state-db.js";
-import { StateStore } from "../data-access/state-store.js";
-import { createNode, fetchDocument, restoreDocument, updateDocument } from "./fs-service.js";
-import { createVaultChanges, startVaultSync } from "./sync-service.js";
-import type { TVaultWatcher } from "../data-access/vault-watcher.js";
-import type { TContext } from "../core/trpc.js";
+import { createTestContainer } from "../../di/test-container.js";
+import type { TContext } from "../../core/trpc.js";
+import type { TTestContainer } from "../../di/test-container.js";
+import type { TVaultSeed } from "../../sample-vault/sample-vault.js";
 
 const QUIET_MS = 60;
 // Real file system events arrive with some delay (FSEvents on macOS batches them).
@@ -54,23 +48,40 @@ const findId = (nodes: readonly TFsNode[], relativePath: string): string | undef
   return undefined;
 };
 
-const createContext = (dataAccess: FsDataAccess): TContext => {
-  return { dataAccess, stateStore: new StateStore(openStateDb(":memory:")) };
-};
+describe("syncWithDisk", () => {
+  const opened: TTestContainer[] = [];
 
-describe("syncWithDisk (in-memory disk)", () => {
-  const VAULT = "/vault";
+  // A vault filled from `seed`. The watcher is not started: each test calls syncWithDisk
+  // itself with the paths a watcher would report.
+  const openVault = async (seed: TVaultSeed) => {
+    const container = await createTestContainer(seed);
+    opened.push(container);
+
+    const writeText = async (relativePath: string, text: string) => {
+      await fs.writeFile(container.disk.absolute(relativePath), text);
+    };
+
+    const remove = async (relativePath: string) => {
+      await fs.rm(container.disk.absolute(relativePath), { recursive: true });
+    };
+
+    return { ctx: container.services as TContext, disk: container.disk, writeText, remove };
+  };
+
+  afterEach(() => {
+    for (const container of opened.splice(0)) {
+      container.dispose();
+    }
+  });
 
   it("keeps the id of every entry whose path did not change", async () => {
-    const disk = createMemoryVaultFs(VAULT, { "a.md": "a", "notes/b.md": "b" });
-    const dataAccess = new FsDataAccess(disk, VAULT);
-    await dataAccess.preload();
-    const before = [...dataAccess.tree];
+    const { ctx, writeText, remove } = await openVault({ "a.md": "a", "notes/b.md": "b" });
+    const before = [...ctx.dataAccessService.tree];
 
-    await disk.writeFile(path.join(VAULT, "notes", "c.md"), new TextEncoder().encode("c"));
-    await disk.remove(path.join(VAULT, "a.md"));
+    await writeText("notes/c.md", "c");
+    await remove("a.md");
 
-    const { nodes } = await dataAccess.syncWithDisk(new Set(["a.md", path.join("notes", "c.md")]));
+    const { nodes } = await ctx.dataAccessService.syncWithDisk(new Set(["a.md", path.join("notes", "c.md")]));
 
     assert.ok(nodes !== null);
     assert.equal(findId(nodes, "notes"), findId(before, "notes"));
@@ -81,105 +92,91 @@ describe("syncWithDisk (in-memory disk)", () => {
 
   it("gives an unchanged vault the same ids after a restart", async () => {
     const seed = { "a.md": "a", "notes/b.md": "b" };
-    const first = new FsDataAccess(createMemoryVaultFs(VAULT, seed), VAULT);
-    const second = new FsDataAccess(createMemoryVaultFs(VAULT, seed), VAULT);
-    await first.preload();
-    await second.preload();
+    const first = await openVault(seed);
+    const second = await openVault(seed);
 
-    assert.deepEqual(readPathById(first.tree), readPathById(second.tree));
+    assert.deepEqual(readPathById(first.ctx.dataAccessService.tree), readPathById(second.ctx.dataAccessService.tree));
   });
 
   it("reports a content change once, and never the app's own write", async () => {
-    const disk = createMemoryVaultFs(VAULT, { "a.md": "a" });
-    const dataAccess = new FsDataAccess(disk, VAULT);
-    await dataAccess.preload();
-    const ctx = createContext(dataAccess);
-    const nodeId = findId(dataAccess.tree, "a.md") as string;
+    const { ctx, writeText } = await openVault({ "a.md": "a" });
+    const nodeId = findId(ctx.dataAccessService.tree, "a.md") as string;
 
-    await updateDocument(ctx, { kind: "markdown", nodeId, text: "mine" });
-    const own = await dataAccess.syncWithDisk(new Set(["a.md"]));
+    await ctx.fsService.updateDocument({ kind: "markdown", nodeId, text: "mine" });
+    const own = await ctx.dataAccessService.syncWithDisk(new Set(["a.md"]));
     assert.deepEqual(own, { nodes: null, changedFiles: [] });
 
-    await disk.writeFile(path.join(VAULT, "a.md"), new TextEncoder().encode("theirs"));
-    const outside = await dataAccess.syncWithDisk(new Set(["a.md"]));
+    await writeText("a.md", "theirs");
+    const outside = await ctx.dataAccessService.syncWithDisk(new Set(["a.md"]));
     assert.equal(outside.nodes, null);
     assert.deepEqual(outside.changedFiles.map((file) => file.nodeId), [nodeId]);
 
-    const again = await dataAccess.syncWithDisk(new Set(["a.md"]));
+    const again = await ctx.dataAccessService.syncWithDisk(new Set(["a.md"]));
     assert.deepEqual(again.changedFiles, []);
   });
 
   it("refuses a save based on a version the disk no longer has", async () => {
-    const disk = createMemoryVaultFs(VAULT, { "a.md": "a" });
-    const dataAccess = new FsDataAccess(disk, VAULT);
-    await dataAccess.preload();
-    const ctx = createContext(dataAccess);
-    const nodeId = findId(dataAccess.tree, "a.md") as string;
+    const { ctx, disk, writeText } = await openVault({ "a.md": "a" });
+    const nodeId = findId(ctx.dataAccessService.tree, "a.md") as string;
 
-    const opened = await fetchDocument(ctx, nodeId);
-    await disk.writeFile(path.join(VAULT, "a.md"), new TextEncoder().encode("theirs"));
+    const opened = await ctx.fsService.fetchDocument(nodeId);
+    await writeText("a.md", "theirs");
 
     await assert.rejects(
-      updateDocument(ctx, { kind: "markdown", nodeId, version: opened.version, text: "mine" }),
+      ctx.fsService.updateDocument({ kind: "markdown", nodeId, version: opened.version, text: "mine" }),
       (error: unknown) => error instanceof TRPCError && error.code === "CONFLICT"
     );
     assert.equal(disk.readText("a.md"), "theirs");
 
     // Without a version the save overwrites (CONF-2).
-    await updateDocument(ctx, { kind: "markdown", nodeId, text: "mine" });
+    await ctx.fsService.updateDocument({ kind: "markdown", nodeId, text: "mine" });
     assert.equal(disk.readText("a.md"), "mine");
   });
 
   it("writes a deleted document back under its old id, folders included", async () => {
-    const disk = createMemoryVaultFs(VAULT, { "notes/deep/a.md": "a" });
-    const dataAccess = new FsDataAccess(disk, VAULT);
-    await dataAccess.preload();
-    const ctx = createContext(dataAccess);
-    const nodeId = findId(dataAccess.tree, "notes/deep/a.md") as string;
+    const { ctx, disk, remove } = await openVault({ "notes/deep/a.md": "a" });
+    const nodeId = findId(ctx.dataAccessService.tree, "notes/deep/a.md") as string;
 
-    await disk.remove(path.join(VAULT, "notes"));
-    await dataAccess.syncWithDisk(new Set(["notes"]));
-    assert.equal(findId(dataAccess.tree, "notes/deep/a.md"), undefined);
+    await remove("notes");
+    await ctx.dataAccessService.syncWithDisk(new Set(["notes"]));
+    assert.equal(findId(ctx.dataAccessService.tree, "notes/deep/a.md"), undefined);
 
-    const result = await restoreDocument(ctx, {
+    const result = await ctx.fsService.restoreDocument({
       path: "notes/deep/a.md",
       document: { kind: "markdown", nodeId, text: "kept" },
     });
 
     assert.equal(findId(result.nodes, "notes/deep/a.md"), nodeId);
     assert.equal(disk.readText("notes/deep/a.md"), "kept");
-    assert.deepEqual(await dataAccess.syncWithDisk(new Set(["notes"])), { nodes: null, changedFiles: [] });
+    assert.deepEqual(await ctx.dataAccessService.syncWithDisk(new Set(["notes"])), { nodes: null, changedFiles: [] });
   });
 
   it("refuses a stale save of a text file and writes a deleted one back", async () => {
-    const disk = createMemoryVaultFs(VAULT, { "todo.txt": "a" });
-    const dataAccess = new FsDataAccess(disk, VAULT);
-    await dataAccess.preload();
-    const ctx = createContext(dataAccess);
-    const nodeId = findId(dataAccess.tree, "todo.txt") as string;
+    const { ctx, disk, writeText, remove } = await openVault({ "todo.txt": "a" });
+    const nodeId = findId(ctx.dataAccessService.tree, "todo.txt") as string;
 
-    const opened = await fetchDocument(ctx, nodeId);
-    await disk.writeFile(path.join(VAULT, "todo.txt"), new TextEncoder().encode("theirs, longer"));
+    const opened = await ctx.fsService.fetchDocument(nodeId);
+    await writeText("todo.txt", "theirs, longer");
 
     await assert.rejects(
-      updateDocument(ctx, { kind: "text", nodeId, version: opened.version, text: "mine" }),
+      ctx.fsService.updateDocument({ kind: "text", nodeId, version: opened.version, text: "mine" }),
       (error: unknown) => error instanceof TRPCError && error.code === "CONFLICT"
     );
 
-    await disk.remove(path.join(VAULT, "todo.txt"));
-    await dataAccess.syncWithDisk(new Set(["todo.txt"]));
+    await remove("todo.txt");
+    await ctx.dataAccessService.syncWithDisk(new Set(["todo.txt"]));
 
-    const result = await restoreDocument(ctx, { path: "todo.txt", document: { kind: "text", nodeId, text: "kept" } });
+    const result = await ctx.fsService.restoreDocument({ path: "todo.txt", document: { kind: "text", nodeId, text: "kept" } });
 
     assert.equal(findId(result.nodes, "todo.txt"), nodeId);
     assert.equal(disk.readText("todo.txt"), "kept");
   });
 });
 
-describe("startVaultSync (real disk)", () => {
+describe("sync service (real watcher)", () => {
+  let container: TTestContainer;
+  let ctx: TContext;
   let vaultPath: string;
-  let dataAccess: FsDataAccess;
-  let watcher: TVaultWatcher;
   let published: TVaultChange[];
 
   // Resolves with the first change that `match` accepts among those published so far or
@@ -200,34 +197,31 @@ describe("startVaultSync (real disk)", () => {
   };
 
   beforeEach(async () => {
-    vaultPath = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "harwex-notes-sync-")));
-    await fs.mkdir(path.join(vaultPath, "notes"));
-    await fs.mkdir(path.join(vaultPath, ".harwex-notes"));
-    await fs.writeFile(path.join(vaultPath, "notes", "a.md"), "a");
-
-    dataAccess = new FsDataAccess(createNodeVaultFs(), vaultPath);
-    await dataAccess.preload();
+    container = await createTestContainer(
+      { "notes/a.md": "a", ".harwex-notes": null },
+      { syncQuietMs: QUIET_MS }
+    );
+    ctx = container.services;
+    vaultPath = container.vaultPath;
 
     published = [];
-    const changes = createVaultChanges();
-    changes.subscribe((change) => {
+    ctx.syncService.subscribe((change) => {
       published.push(change);
     });
 
-    watcher = startVaultSync({ dataAccess, vaultPath, changes, quietMs: QUIET_MS });
+    ctx.syncService.start();
     // FSEvents may still deliver the setup writes above. Let them pass before the test.
     await wait(SILENCE_MS);
-    await watcher.settle();
+    await ctx.syncService.settle();
     published = [];
   });
 
-  afterEach(async () => {
-    watcher.close();
-    await fs.rm(vaultPath, { recursive: true, force: true });
+  afterEach(() => {
+    container.dispose();
   });
 
   it("publishes a file created outside the app, and keeps every other id", async () => {
-    const before = [...dataAccess.tree];
+    const before = [...ctx.dataAccessService.tree];
 
     await fs.writeFile(path.join(vaultPath, "notes", "new.md"), "new");
 
@@ -240,7 +234,7 @@ describe("startVaultSync (real disk)", () => {
   });
 
   it("publishes a content edit as a changed file with no tree", async () => {
-    const nodeId = findId(dataAccess.tree, "notes/a.md") as string;
+    const nodeId = findId(ctx.dataAccessService.tree, "notes/a.md") as string;
 
     await fs.writeFile(path.join(vaultPath, "notes", "a.md"), "edited outside");
 
@@ -249,7 +243,7 @@ describe("startVaultSync (real disk)", () => {
   });
 
   it("publishes a delete and a rename as the tree without the old path", async () => {
-    const nodeId = findId(dataAccess.tree, "notes/a.md") as string;
+    const nodeId = findId(ctx.dataAccessService.tree, "notes/a.md") as string;
 
     await fs.rename(path.join(vaultPath, "notes", "a.md"), path.join(vaultPath, "notes", "b.md"));
 
@@ -263,15 +257,14 @@ describe("startVaultSync (real disk)", () => {
   });
 
   it("publishes nothing for the app's own saves and creations", async () => {
-    const ctx = createContext(dataAccess);
-    const nodeId = findId(dataAccess.tree, "notes/a.md") as string;
+    const nodeId = findId(ctx.dataAccessService.tree, "notes/a.md") as string;
 
-    await updateDocument(ctx, { kind: "markdown", nodeId, text: "saved by the app" });
-    await updateDocument(ctx, { kind: "markdown", nodeId, text: "saved again" });
-    await createNode(ctx, { parentId: null, name: "created.md", kind: "markdown" });
+    await ctx.fsService.updateDocument({ kind: "markdown", nodeId, text: "saved by the app" });
+    await ctx.fsService.updateDocument({ kind: "markdown", nodeId, text: "saved again" });
+    await ctx.fsService.createNode({ parentId: null, name: "created.md", kind: "markdown" });
 
     await wait(SILENCE_MS);
-    await watcher.settle();
+    await ctx.syncService.settle();
 
     assert.deepEqual(published, []);
   });
@@ -282,7 +275,7 @@ describe("startVaultSync (real disk)", () => {
     await fs.writeFile(path.join(vaultPath, "node_modules", "x.js"), "x");
 
     await wait(SILENCE_MS);
-    await watcher.settle();
+    await ctx.syncService.settle();
 
     // Creating the excluded folder itself is an event in the vault root. It rescans and
     // finds nothing new to list.

@@ -1,4 +1,6 @@
 import fs from "node:fs";
+import type { TVaultChange } from "@hw/harwex-notes-protocol";
+import type { TSyncService, TSyncServiceDeps, TVaultChangeListener, TVaultChanges, TVaultWatcher, TVaultWatcherOptions, TWatch, TWatchBatch, TWatchHandle } from "./sync-service.types.js";
 
 // Watches the vault for changes made outside the app (SYNC-1). Editors, git and file
 // managers change files in bursts: a save is often a temp file, a rename and a chmod, and
@@ -13,37 +15,6 @@ const DEFAULT_MAX_WAIT_MS = 1000;
 // A watcher that failed (the vault folder was removed or replaced) is opened again after
 // this delay, and the first batch after that rescans everything.
 const RESTART_DELAY_MS = 2000;
-
-type TWatchHandle = {
-  close: () => void;
-};
-
-// `relativePath` is null when the platform did not say which path changed.
-type TWatch = (
-  vaultPath: string,
-  onEvent: (relativePath: string | null) => void,
-  onError: (error: Error) => void
-) => TWatchHandle;
-
-// Null means "something changed, but not known where": the receiver rescans everything.
-type TWatchBatch = ReadonlySet<string> | null;
-
-type TVaultWatcherOptions = {
-  vaultPath: string;
-  // Paths the tree never lists. Their events are dropped before they start a batch.
-  isIgnored: (relativePath: string) => boolean;
-  // Batches never overlap: the next one waits until this promise settles.
-  onBatch: (batch: TWatchBatch) => Promise<void>;
-  quietMs?: number;
-  maxWaitMs?: number;
-  watch?: TWatch;
-};
-
-type TVaultWatcher = {
-  close: () => void;
-  // Resolves when no batch is collected or running. For tests.
-  settle: () => Promise<void>;
-};
 
 // `recursive: true` works on macOS and Windows, and on Linux since Node 20.
 const watchWithNode: TWatch = (vaultPath, onEvent, onError) => {
@@ -221,5 +192,105 @@ const createVaultWatcher = (options: TVaultWatcherOptions): TVaultWatcher => {
   return { close, settle };
 };
 
-export { createVaultWatcher };
-export type { TVaultWatcher, TVaultWatcherOptions, TWatch, TWatchBatch };
+
+const createVaultChanges = (): TVaultChanges => {
+  const listeners = new Set<TVaultChangeListener>();
+
+  const publish = (change: TVaultChange) => {
+    for (const listener of listeners) {
+      listener(change);
+    }
+  };
+
+  const subscribe = (listener: TVaultChangeListener) => {
+    listeners.add(listener);
+
+    return () => {
+      listeners.delete(listener);
+    };
+  };
+
+  return { publish, subscribe };
+};
+
+async function* streamVaultChanges(changes: TVaultChanges, signal: AbortSignal | undefined) {
+  const queue: TVaultChange[] = [];
+  let wake: (() => void) | null = null;
+
+  const unsubscribe = changes.subscribe((change) => {
+    queue.push(change);
+    wake?.();
+  });
+
+  const onAbort = () => {
+    wake?.();
+  };
+
+  signal?.addEventListener("abort", onAbort);
+
+  try {
+    while (signal?.aborted !== true) {
+      const change = queue.shift();
+
+      if (change !== undefined) {
+        yield change;
+        continue;
+      }
+
+      await new Promise<void>((resolve) => {
+        wake = resolve;
+      });
+      wake = null;
+    }
+  } finally {
+    unsubscribe();
+    signal?.removeEventListener("abort", onAbort);
+  }
+}
+
+
+const createSyncService = (deps: TSyncServiceDeps): TSyncService => {
+  const changes = createVaultChanges();
+  let watcher: TVaultWatcher | null = null;
+
+  const start = () => {
+    if (watcher !== null) {
+      return;
+    }
+
+    watcher = createVaultWatcher({
+      vaultPath: deps.dataAccessService.vaultPath,
+      isIgnored: deps.dataAccessService.isIgnoredRelativePath,
+      quietMs: deps.quietMs,
+      watch: deps.watch,
+      onBatch: async (batch) => {
+        const { nodes, changedFiles } = await deps.dataAccessService.syncWithDisk(batch);
+
+        if (nodes === null && changedFiles.length === 0) {
+          return;
+        }
+
+        changes.publish({ nodes: nodes === null ? null : [...nodes], changedFiles: [...changedFiles] });
+      },
+    });
+  };
+
+  const close = () => {
+    watcher?.close();
+    watcher = null;
+  };
+
+  const settle = async () => {
+    await watcher?.settle();
+  };
+
+  return {
+    start,
+    close,
+    settle,
+    subscribe: changes.subscribe,
+    stream: (signal) => streamVaultChanges(changes, signal),
+  };
+};
+
+export { createSyncService, createVaultWatcher };
