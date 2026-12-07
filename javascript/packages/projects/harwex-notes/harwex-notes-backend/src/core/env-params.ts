@@ -10,7 +10,7 @@ type TEnvParams = {
 };
 
 const getEnvs = (): TEnvParams => {
-  const getDefaultStaticDir = () => path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../static");
+  const getDefaultStaticDir = () => path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../static");
 
   const port = Number(process.env.PORT ?? DEFAULT_PORT);
   const vaultPath = process.env.VAULT_PATH;
