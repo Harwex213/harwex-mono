@@ -11,10 +11,14 @@
   "scripts": {
     "dev": "rspack serve",
     "dev:mocked": "rspack serve --env mocked",
+    "dev:v2": "rspack serve --env v2",
+    "dev:v2:mocked": "rspack serve --env v2 --env mocked",
     "build": "rspack build",
     "build:mocked": "rspack build --env mocked",
+    "build:v2": "rspack build --env v2",
     "typecheck": "tsc --noEmit",
-    "build:static": "node scripts/build-static.mjs"
+    "build:static": "node scripts/build-static.mjs",
+    "build:static:v2": "node scripts/build-static.mjs --env v2"
   },
   "dependencies": {
     "@codemirror/lang-markdown": "6.5.2",

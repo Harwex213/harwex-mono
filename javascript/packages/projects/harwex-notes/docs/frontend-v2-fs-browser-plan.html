@@ -1,0 +1,233 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>harwex-notes v2: страница как просмотрщик папок</title>
+<style>
+  :root {
+    --bg: #fbfaf8;
+    --text: #1d1c1a;
+    --muted: #6f6c65;
+    --border: #d9d7d1;
+    --accent: #3b6ea5;
+    --code-bg: #f1f0ec;
+  }
+
+  body {
+    max-width: 860px;
+    margin: 40px auto;
+    padding: 0 24px;
+    background: var(--bg);
+    color: var(--text);
+    font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+
+  h1 {
+    font-size: 26px;
+    margin: 0 0 6px;
+  }
+
+  h2 {
+    font-size: 19px;
+    margin: 36px 0 10px;
+    padding-bottom: 4px;
+    border-bottom: 1px solid var(--border);
+  }
+
+  p.lead {
+    color: var(--muted);
+    margin: 0 0 24px;
+  }
+
+  code {
+    padding: 1px 5px;
+    background: var(--code-bg);
+    border-radius: 4px;
+    font: 13px/1.4 ui-monospace, Menlo, monospace;
+  }
+
+  pre {
+    padding: 12px 14px;
+    background: var(--code-bg);
+    border-radius: 6px;
+    overflow-x: auto;
+    font: 13px/1.5 ui-monospace, Menlo, monospace;
+  }
+
+  pre code {
+    padding: 0;
+    background: none;
+  }
+
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    margin: 8px 0 16px;
+    font-size: 14px;
+  }
+
+  th,
+  td {
+    padding: 6px 10px;
+    border-bottom: 1px solid var(--border);
+    text-align: left;
+    vertical-align: top;
+  }
+
+  th {
+    font-weight: 600;
+    color: var(--muted);
+  }
+
+  ol.steps > li {
+    margin-bottom: 12px;
+  }
+
+  .note {
+    padding: 10px 14px;
+    border-left: 3px solid var(--accent);
+    background: #eef3f9;
+    border-radius: 0 6px 6px 0;
+  }
+</style>
+</head>
+<body>
+
+<h1>harwex-notes v2: страница как просмотрщик папок</h1>
+<p class="lead">7 декабря 2026. Новая оболочка <code>src/ui/app-v2.tsx</code> собирается по флагу рядом со старой. Store, домен и api остаются общими.</p>
+
+<h2>Что получает пользователь</h2>
+<ul>
+  <li>Открытый путь виден в адресной строке. Ссылку можно скопировать и открыть заново.</li>
+  <li>Каждый переход добавляет запись в историю браузера, поэтому кнопки «назад» и «вперёд» работают.</li>
+  <li>Папка показывается через <code>FolderViewer</code>: заголовок «Index of /путь/», строка «[parent directory]», список с сортировкой.</li>
+  <li>Файл показывается своим просмотрщиком (markdown, текст, рисунок, картинка, HTML). Над ним стоит <code>TabToolbar</code>: имя файла, состояние сохранения и кнопка настроек.</li>
+</ul>
+<p>В v2 нет боковой панели с деревом, вкладок и поиска. Создание, переименование и удаление файлов в первый шаг тоже не входят. Всё это остаётся в v1.</p>
+
+<h2>Схема URL</h2>
+<table>
+  <tr><th>Что открыто</th><th>URL</th></tr>
+  <tr><td>Корень хранилища</td><td><code>/</code></td></tr>
+  <tr><td>Папка</td><td><code>/projects/ostrov/</code> (на конце косая черта)</td></tr>
+  <tr><td>Файл</td><td><code>/projects/ostrov/plan.md</code></td></tr>
+  </table>
+<p>Каждый сегмент кодируется через <code>encodeURIComponent</code>, поэтому пробелы и <code>#</code> в именах не ломают адрес.</p>
+<p>Префикса нет: адрес и есть путь в хранилище. Чтобы освободить корень сайта, все файлы сборки, кроме <code>index.html</code>, лежат в <code>/_app/</code>. Занятыми остаются только <code>/api</code> и <code>/_app</code>, поэтому папку хранилища с именем <code>api</code> по адресу не открыть.</p>
+
+<div class="note">В URL лежит путь, а не id узла. Бэкенд выдаёт id только на время жизни процесса (см. <code>harwex-notes-backend/CLAUDE.md</code>), поэтому после перезапуска сервера ссылка с id перестала бы работать.</div>
+
+<h2>Store</h2>
+<p>Новый срез <code>location</code> (<code>src/store/location-slice.ts</code>):</p>
+<pre><code>const createLocationState = () =&gt; ({
+  // Путь внутри хранилища: "" это корень, "a/b/" папка, "a/b.md" файл.
+  path: signal&lt;string&gt;(""),
+  // Как записать следующую смену пути в историю браузера.
+  historyMode: signal&lt;"push" | "replace" | "none"&gt;("none"),
+});</code></pre>
+<p>В <code>store.derived</code> добавляются:</p>
+<ul>
+  <li><code>pathById</code>: путь каждого узла, собранный из цепочки <code>parentId</code>.</li>
+  <li><code>nodeByPath</code>: обратная таблица.</li>
+  <li><code>locationTarget</code>: <code>{ status: "loading" } | { status: "root" } | { status: "folder"; node } | { status: "file"; node } | { status: "missing"; path }</code>. Пока дерево не загружено, статус <code>loading</code>, а не <code>missing</code>.</li>
+</ul>
+
+<h2>Домен и протокол</h2>
+<p>Новые действия сначала описываются в <code>harwex-notes-protocol/src/registry.ts</code>, потом реализуются в <code>src/domain/location-state.ts</code>:</p>
+<table>
+  <tr><th>Действие</th><th>Что делает</th></tr>
+  <tr>
+    <td><code>TNavigateAction = (path: string) =&gt; void</code></td>
+    <td>Переход по клику. Записывает путь и <code>historyMode = "push"</code>. Если раньше был открыт файл, сразу отправляет его несохранённые правки (<code>flushDocument</code>). Для файла делает <code>tabs.openIds = [id]</code>, <code>tabs.activeId = id</code> и вызывает <code>ensureDocument</code>. Для папки ставит <code>activeId = null</code>.</td>
+  </tr>
+  <tr>
+    <td><code>TLocationChangedAction = (path: string) =&gt; void</code></td>
+    <td>Браузер сменил адрес сам: «назад», «вперёд» или первая загрузка. Делает то же самое, но с <code>historyMode = "none"</code>.</td>
+  </tr>
+</table>
+<p>Срез <code>tabs</code> остаётся, только в v2 в нём всегда не больше одного файла. Тогда сохранение, конфликты (<code>ConflictModalContainer</code>), удаление на диске и перенос id после пересканирования работают без изменений.</p>
+<p>Текущий узел могут переименовать или перенести: из v1 в другой вкладке браузера или прямо на диске. После такой смены домен пересчитывает путь текущего узла и пишет его с <code>historyMode = "replace"</code>. Для этого нужна общая функция в <code>sync-state.ts</code> и <code>fs-state.ts</code>, рядом с тем местом, где сейчас переносятся <code>openIds</code>.</p>
+<p>Ссылки внутри документа (<code>openVaultLinkAction</code>) в v2 ведут на <code>navigateAction</code> с путём цели. Ссылка на папку открывает папку, а не раскрывает её в дереве.</p>
+
+<h2>Связь с адресной строкой</h2>
+<p>История браузера относится к UI, поэтому она живёт в хуке <code>src/ui/v2/use-url-sync.ts</code>, а не в домене:</p>
+<ul>
+  <li>При запуске хук читает <code>location.pathname</code> и вызывает <code>locationChangedAction</code>.</li>
+  <li>На событие <code>popstate</code> он тоже вызывает <code>locationChangedAction</code>.</li>
+  <li>Через <code>effect</code> на <code>store.location.path</code> он вызывает <code>pushState</code> или <code>replaceState</code> по <code>historyMode</code>. Если адрес уже совпадает, запись не добавляется.</li>
+  <li><code>document.title</code> равен имени открытого файла или папки.</li>
+</ul>
+
+<h2>UI: <code>app-v2.tsx</code></h2>
+<pre><code>&lt;AppV2&gt;
+  locationTarget.status
+    loading  → «Читаю хранилище…»
+    root, folder → &lt;FolderViewerContainer /&gt;
+    file     → &lt;TabToolbarContainer /&gt; + &lt;ViewerPane /&gt;  (ViewerPane без изменений)
+    missing  → «Такого пути нет» + ссылка на ближайшую существующую папку
+  &lt;ConflictModalContainer /&gt;
+  &lt;SettingsModal /&gt;   (открывается кнопкой из TabToolbar и по Cmd+,)</code></pre>
+<p>Cmd+S (отправить несохранённое) переходит из <code>app.tsx</code> как есть.</p>
+<p><code>FolderViewerContainer</code> передаёт в компонент <code>nodes</code> и <code>folderId</code>. Колбэк <code>onNavigate(folderId)</code> переводит id в путь и вызывает <code>navigateAction</code>, а <code>openNodeAction</code> в его срезе registry заменяется на <code>navigateAction</code> с путём файла. Размеры и даты в первом шаге не показываются: в <code>TFsNode</code> их нет.</p>
+<p><code>TabToolbarContainer</code> переводит состояние сохранения в статус:</p>
+<table>
+  <tr><th>Состояние документа</th><th>tone</th><th>label</th></tr>
+  <tr><td>loading</td><td>busy</td><td>Opening…</td></tr>
+  <tr><td>saved</td><td>success</td><td>Saved</td></tr>
+  <tr><td>unsaved</td><td>neutral</td><td>Unsaved changes</td></tr>
+  <tr><td>saving</td><td>busy</td><td>Saving…</td></tr>
+  <tr><td>failed</td><td>danger</td><td>Save failed (текст ошибки в подсказке)</td></tr>
+  <tr><td>conflict</td><td>warning</td><td>Conflict</td></tr>
+  <tr><td>deleted</td><td>danger</td><td>Deleted on disk</td></tr>
+  <tr><td>sync offline</td><td>warning</td><td>Offline (важнее остальных)</td></tr>
+</table>
+<p>Картинке и HTML-странице сохранять нечего, поэтому у них статуса нет.</p>
+
+<h2>Сборка: флаг v2</h2>
+<p><code>rspack.config.mjs</code>:</p>
+<pre><code>new rspack.DefinePlugin({
+  __API_MOCKED__: JSON.stringify(Boolean(env.mocked)),
+  __APP_V2__: JSON.stringify(Boolean(env.v2)),
+  __API_URL__: ...,
+}),
+output: {
+  ...
+  // Страница открывается по вложенному адресу /a/b/. С publicPath "auto" скрипт
+  // искал бы файлы сборки относительно этого адреса и получал бы index.html.
+  publicPath: "/",
+},
+devServer: {
+  ...
+  // Любой адрес отдаёт index.html, как это уже делает бэкенд.
+  historyApiFallback: true,
+},</code></pre>
+<ul>
+  <li>В <code>package.json</code> добавляются скрипты <code>dev:v2</code> (<code>rspack serve --env v2</code>), <code>dev:v2:mocked</code> (<code>--env v2 --env mocked</code>) и <code>build:v2</code>. Нужно проверить, что <code>build:static</code> умеет передавать флаг дальше.</li>
+  <li>В <code>src/build-env.d.ts</code> добавляется <code>declare const __APP_V2__: boolean;</code>.</li>
+  <li><code>main.tsx</code> выбирает оболочку: <code>__APP_V2__ ? &lt;AppV2 /&gt; : &lt;App /&gt;</code>. Rspack подставляет константу и выкидывает лишнюю ветку, поэтому в сборке остаётся одна оболочка.</li>
+  <li><code>publicPath: "/"</code> и <code>historyApiFallback</code> не мешают v1, поэтому их можно включить без условия.</li>
+  <li>Бэкенду правки не нужны: <code>static-middleware.ts</code> уже отдаёт <code>index.html</code> на неизвестный адрес.</li>
+</ul>
+
+<h2>Порядок работы</h2>
+<ol class="steps">
+  <li><b>Флаг.</b> <code>__APP_V2__</code>, <code>publicPath</code>, <code>historyApiFallback</code>, скрипты, пустой <code>app-v2.tsx</code> с заглушкой. Проверка: <code>yarn dev:v2:mocked</code> открывает <code>/a/b/</code> и загружает скрипты.</li>
+  <li><b>Протокол.</b> Типы <code>TNavigateAction</code> и <code>TLocationChangedAction</code> в <code>registry.ts</code> и <code>TAppRegistry</code>.</li>
+  <li><b>Store.</b> Срез <code>location</code>, производные <code>pathById</code>, <code>nodeByPath</code> и <code>locationTarget</code>.</li>
+  <li><b>Домен.</b> <code>location-state.ts</code>, запись в <code>registry-creator.ts</code>, перенос пути при переименовании и переносе узла.</li>
+  <li><b>URL.</b> Хук <code>use-url-sync.ts</code> и <code>document.title</code>.</li>
+  <li><b>Папки.</b> <code>FolderViewerContainer</code>.</li>
+  <li><b>Файлы.</b> <code>TabToolbarContainer</code>, <code>ViewerPane</code>, переход ссылок внутри документов на <code>navigateAction</code>.</li>
+  <li><b>Проверка в браузере.</b> Корень → папка → файл → назад → вперёд. Перезагрузка на файле. Прямой ввод несуществующего пути. Переименование открытой папки на диске. Правка файла, переход в папку и проверка, что правка сохранилась.</li>
+</ol>
+
+<h2>Позже</h2>
+<ul>
+  <li>Размер и дата изменения в <code>FolderViewer</code>. Для этого нужна новая процедура в протоколе и бэкенде: у <code>dataAccessService</code> уже есть <code>readFileSize</code>.</li>
+  <li>Создание, переименование и удаление прямо из списка папки.</li>
+  <li>Поиск.</li>
+</ul>
+
+</body>
+</html>

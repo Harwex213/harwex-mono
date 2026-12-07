@@ -58,6 +58,24 @@ type TTabActions = {
   dismissLinkErrorAction: TDismissLinkErrorAction;
 };
 
+// Location Actions
+
+// A path inside the vault: "" is the root, "notes/plan.md" a file, "notes" a folder.
+// Shows that path and records the step as a new entry of the browser history.
+type TNavigateAction = (path: string) => void;
+// The browser changed the address by itself: the first load, back or forward. Shows the
+// path without a new history entry.
+type TLocationChangedAction = (path: string) => void;
+// A link inside a document that points at a vault file or folder, followed by navigating
+// to it. `fromNodeId` is the document the link sits in.
+type TFollowVaultLinkAction = (fromNodeId: string, href: string) => void;
+
+type TLocationActions = {
+  navigateAction: TNavigateAction;
+  locationChangedAction: TLocationChangedAction;
+  followVaultLinkAction: TFollowVaultLinkAction;
+};
+
 // Document Actions
 
 type TReloadDocumentAction = (nodeId: string) => void;
@@ -133,6 +151,7 @@ type TAppRegistry = &
   TDraftActions &
   TFolderActions &
   TTabActions &
+  TLocationActions &
   TConflictActions &
   TLayoutActions &
   TSearchActions &
@@ -160,6 +179,9 @@ export type {
   TRestoreDocumentAction,
   TExcalidrawDocumentChangedAction,
   TFlushDocumentsAction,
+  TFollowVaultLinkAction,
+  TLocationChangedAction,
+  TNavigateAction,
   TMarkdownDocumentChangedAction,
   TResizeSidebarAction,
   TResolveVaultImageAction,

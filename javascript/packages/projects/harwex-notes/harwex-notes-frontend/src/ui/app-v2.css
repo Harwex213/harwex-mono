@@ -1,0 +1,83 @@
+/* The v2 shell: one page of the vault fills the window. Its tokens map the semantic ones
+   from app.css, which main.tsx loads for both shells. */
+:root {
+  --app-v2-bg: var(--color-surface);
+  --app-v2-message-gap: var(--space-xl);
+  --app-v2-message-padding: var(--space-5xl) var(--space-xl);
+  --app-v2-message-text: var(--color-text-muted);
+  --app-v2-error-text: var(--color-danger);
+  --app-v2-back-padding: var(--space-xs-plus) var(--space-2xl);
+  --app-v2-back-border: var(--color-border-strong);
+  --app-v2-back-border-width: var(--border-width);
+  --app-v2-back-radius: var(--radius-md);
+  --app-v2-lines-gap: var(--space-xs);
+  --app-v2-lines-padding: var(--space-2xs) var(--space-md);
+  --app-v2-lines-border: var(--color-border);
+  --app-v2-lines-border-width: var(--border-width);
+}
+
+.app-v2 {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--app-v2-bg);
+}
+
+.app-v2 > .folder-viewer {
+  flex: 1 1 auto;
+}
+
+.app-v2__file {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+/* The viewer is the whole page here, not a pane under a tab bar. */
+.app-v2__file > .viewer {
+  flex: 1 1 auto;
+  border: none;
+  border-radius: var(--radius-none);
+}
+
+/* Empty while there is nothing to say, so it takes no room. */
+.app-v2__lines {
+  display: flex;
+  flex-direction: column;
+  gap: var(--app-v2-lines-gap);
+  padding: var(--app-v2-lines-padding);
+  border-bottom: var(--app-v2-lines-border-width) solid var(--app-v2-lines-border);
+}
+
+.app-v2__lines:empty {
+  display: none;
+}
+
+.app-v2__message {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--app-v2-message-gap);
+  margin: 0;
+  padding: var(--app-v2-message-padding);
+  color: var(--app-v2-message-text);
+  text-align: center;
+}
+
+.app-v2__message--error {
+  color: var(--app-v2-error-text);
+}
+
+.app-v2__message-text {
+  margin: 0;
+}
+
+.app-v2__back {
+  padding: var(--app-v2-back-padding);
+  background: none;
+  border: var(--app-v2-back-border-width) solid var(--app-v2-back-border);
+  border-radius: var(--app-v2-back-radius);
+  cursor: pointer;
+}

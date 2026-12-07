@@ -4,6 +4,7 @@ import { createTrpcApi } from "./api/api";
 import { createRegistry } from "./domain/registry-creator";
 import { createStore, StoreProvider } from "./store/store";
 import { App } from "./ui/app";
+import { AppV2 } from "./ui/app-v2";
 import "./ui/app.css";
 
 const main = () => {
@@ -35,7 +36,7 @@ const main = () => {
 
   root.render(
     <StoreProvider value={store}>
-      <App registry={registry} />
+      {__APP_V2__ ? <AppV2 registry={registry} /> : <App registry={registry} />}
     </StoreProvider>
   );
 };

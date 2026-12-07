@@ -4,6 +4,8 @@ import { createDocumentsState } from "./documents-slice";
 import { createExcalidrawDerivedState } from "./excalidraw-derived-state";
 import { createFsState } from "./fs-slice";
 import { createLayoutState } from "./layout-slice";
+import { createLocationDerivedState } from "./location-derived-state";
+import { createLocationState } from "./location-slice";
 import { createSearchState } from "./search-slice";
 import { createSessionState } from "./session-slice";
 import { createSyncDerivedState } from "./sync-derived-state";
@@ -18,6 +20,8 @@ const createStore = () => {
   const search = createSearchState();
   const session = createSessionState();
   const sync = createSyncState();
+  const location = createLocationState();
+  const derived = createDerivedState(fs, tabs, documents, search);
 
   return {
     fs,
@@ -27,8 +31,10 @@ const createStore = () => {
     search,
     session,
     sync,
+    location,
     derived: {
-      ...createDerivedState(fs, tabs, documents, search),
+      ...derived,
+      ...createLocationDerivedState(fs, tabs, documents, location, derived.nodeById),
       ...createSyncDerivedState(fs, documents),
       ...createExcalidrawDerivedState(fs, session),
     },
@@ -53,4 +59,5 @@ const useStore = () => {
 export type { TStore };
 export type { TDocumentEntry, TDocumentSaveState } from "./documents-slice";
 export type { TFsDraft } from "./fs-slice";
+export type { TLocationTarget } from "./location-derived-state";
 export { StoreProvider, createStore, useStore };

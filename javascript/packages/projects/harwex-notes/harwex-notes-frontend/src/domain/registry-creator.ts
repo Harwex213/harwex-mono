@@ -8,6 +8,7 @@ import {
 } from "./documents-state";
 import { excalidrawViewportChangedAction } from "./excalidraw-state";
 import { resizeSidebarAction } from "./layout-state";
+import { followVaultLinkAction, locationChangedAction, navigateAction } from "./location-state";
 import { pageHiddenAction } from "./page-state";
 import { changeSearchAction, clearSearchAction } from "./search-state";
 import { resolveVaultImageAction } from "./vault-images";
@@ -61,6 +62,9 @@ const createRegistry = (store: TStore, api: TApiClient) => {
     excalidrawViewportChangedAction,
     openVaultLinkAction,
     dismissLinkErrorAction,
+    navigateAction,
+    locationChangedAction,
+    followVaultLinkAction,
     pageHiddenAction,
     overwriteConflictAction,
     discardConflictAction,

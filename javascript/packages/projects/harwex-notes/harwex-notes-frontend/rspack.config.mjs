@@ -11,6 +11,10 @@ const API_ROUTE_PREFIX = "/api";
 // Where the dev server forwards `/api`. Override with `BACKEND_URL=http://localhost:4002`.
 const DEFAULT_BACKEND_URL = "http://localhost:4001";
 
+// Everything the build makes, index.html aside, sits in this folder. The v2 page uses the
+// whole address space for vault paths, and only `/api` and this folder stay reserved.
+const BUNDLE_DIR = "_app";
+
 const require = createRequire(import.meta.url);
 
 // Excalidraw loads its hand-drawn fonts over the network at runtime, from
@@ -22,14 +26,22 @@ const excalidrawFontsDir = path.join(
 );
 
 // `rspack serve --env mocked` runs the app on the in-memory api instead of the backend.
+// `--env v2` builds the v2 shell (`src/ui/app-v2.tsx`), where the page browses the vault
+// by address. The two flags combine.
 export default (env = {}) => ({
   entry: {
     main: "./src/main.tsx",
   },
   output: {
-    filename: "[name].[contenthash].js",
-    cssFilename: "[name].[contenthash].css",
+    filename: `${BUNDLE_DIR}/[name].[contenthash].js`,
+    chunkFilename: `${BUNDLE_DIR}/[name].[contenthash].js`,
+    cssFilename: `${BUNDLE_DIR}/[name].[contenthash].css`,
+    cssChunkFilename: `${BUNDLE_DIR}/[name].[contenthash].css`,
+    assetModuleFilename: `${BUNDLE_DIR}/[hash][ext][query]`,
     clean: true,
+    // The v2 page opens at nested addresses such as /notes/. With "auto" the bundle would
+    // look for its chunks next to that address and get index.html instead.
+    publicPath: "/",
   },
   resolve: {
     extensions: ["...", ".ts", ".tsx"],
@@ -85,6 +97,7 @@ export default (env = {}) => ({
   plugins: [
     new rspack.DefinePlugin({
       __API_MOCKED__: JSON.stringify(Boolean(env.mocked)),
+      __APP_V2__: JSON.stringify(Boolean(env.v2)),
       __API_URL__: JSON.stringify(process.env.API_URL ?? DEFAULT_API_URL),
     }),
     new rspack.HtmlRspackPlugin({
@@ -96,7 +109,7 @@ export default (env = {}) => ({
       patterns: [
         {
           from: excalidrawFontsDir,
-          to: "fonts",
+          to: `${BUNDLE_DIR}/fonts`,
         },
       ],
     }),
@@ -104,6 +117,11 @@ export default (env = {}) => ({
   devServer: {
     hot: true,
     port: DEV_SERVER_PORT,
+    // Any page address gets index.html, the way the backend's static middleware answers.
+    // A file name has a dot, and without disableDotRule /notes/plan.md would be a 404.
+    historyApiFallback: {
+      disableDotRule: true,
+    },
     // An HTML page runs in a sandboxed frame with an origin of its own, so the browser marks
     // its stylesheet, image and script requests as cross-site. The dev server refuses such
     // requests unless the host is listed here.

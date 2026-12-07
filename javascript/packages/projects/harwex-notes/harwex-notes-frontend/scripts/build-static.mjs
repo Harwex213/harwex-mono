@@ -15,7 +15,10 @@ const apiUrl = process.env.API_URL ?? DEFAULT_API_URL;
 
 console.log(`Building with API_URL=${apiUrl}`);
 
-const build = spawnSync("yarn rspack build", {
+// Extra arguments go to rspack as they are: `--env v2` builds the v2 shell.
+const rspackArgs = process.argv.slice(2).join(" ");
+
+const build = spawnSync(`yarn rspack build ${rspackArgs}`, {
   cwd: packageDir,
   stdio: "inherit",
   shell: true,
