@@ -77,19 +77,20 @@ pub fn open_popup(state: &mut AppState, anchor: egui::Pos2) {
 }
 
 fn reload(state: &mut AppState) {
-    let Some(repo) = state.ws.git.repo.clone() else { return };
+    if state.ws.git.repo.is_none() {
+        return;
+    }
     state.ws.git_ui.branches.loading = true;
-    state.jobs.spawn_quiet(
-        move || repo.branches(),
-        |state, res| {
-            let b = &mut state.ws.git_ui.branches;
-            b.loading = false;
-            match res {
-                Ok(d) => b.data = Some(d),
-                Err(e) => state.notifications.error("Cannot list branches", e.to_string()),
-            }
-        },
-    );
+    super::refresh::reload_branches(state);
+}
+
+/// The branch loader finished (`None`: it failed). True when the popup waited for it.
+pub fn on_branches(state: &mut AppState, data: Option<Branches>) -> bool {
+    let b = &mut state.ws.git_ui.branches;
+    if data.is_some() {
+        b.data = data;
+    }
+    std::mem::take(&mut b.loading)
 }
 
 pub fn show_windows(state: &mut AppState, ctx: &Context) {

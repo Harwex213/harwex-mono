@@ -108,6 +108,30 @@ fn cancel_kills_the_whole_process_group() {
     assert_dies(child, "child of the fake git");
 }
 
+/// The ahead/behind walk is a CLI run, so Cancel reaches it (libgit2 cannot stop).
+#[test]
+#[cfg_attr(windows, ignore = "the fake git is a sh script and the test checks unix process groups")]
+fn cancel_stops_the_branch_list() {
+    let t = TestRepo::new();
+    file_repo(&t);
+    t.git(&["branch", "-q", "base"]);
+    t.git(&["branch", "-q", "--track", "topic", "base"]);
+    let fake_dir = tempfile::tempdir().unwrap();
+    let repo = t.repo.clone().with_git_binary(hanging_git(fake_dir.path()));
+    let flag = Arc::new(AtomicBool::new(false));
+    let worker = {
+        let flag = flag.clone();
+        std::thread::spawn(move || {
+            let _scope = CancelScope::enter(flag);
+            repo.branches()
+        })
+    };
+    let child = read_pid(&fake_dir.path().join("child.pid"));
+    flag.store(true, Ordering::SeqCst);
+    assert!(worker.join().unwrap().unwrap_err().is_cancelled());
+    assert_dies(child, "child of the fake git");
+}
+
 #[test]
 fn a_set_flag_starts_no_command() {
     let t = TestRepo::new();

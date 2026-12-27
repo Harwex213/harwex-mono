@@ -1,6 +1,7 @@
 //! Git logic for harwex-ide. No UI.
 //!
-//! Reads go through libgit2 (`git2`) because it is fast and needs no child process.
+//! Small reads go through libgit2 (`git2`): it needs no child process. Reads whose cost grows
+//! with the repository (status, log, tree diffs, index lookups) go through the `git` CLI.
 //! Anything that writes the index or the worktree, and every network operation, goes through
 //! the `git` CLI. The CLI runs hooks, credential helpers, SSH agents and clean/smudge filters
 //! (git-lfs), which libgit2 would silently skip and so corrupt LFS files or bypass hooks.
@@ -16,9 +17,11 @@ mod local_patch;
 mod log;
 mod mr;
 mod ops;
+mod reads;
 mod selection;
 mod status;
 mod text_diff;
+mod watch;
 
 use std::fmt;
 use std::path::{Component, Path, PathBuf};

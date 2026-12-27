@@ -13,7 +13,7 @@ use crate::icons;
 use crate::state::AppState;
 use crate::theme;
 
-/// The branch list and the tags of the repository, loaded together on a worker.
+/// The branch list (from the shared loader, `refresh::reload_branches`) and the tags.
 pub struct Refs {
     pub branches: Branches,
     pub tags: Vec<TagInfo>,

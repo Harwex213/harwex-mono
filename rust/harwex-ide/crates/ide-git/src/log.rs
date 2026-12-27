@@ -1,8 +1,9 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use git2::{Delta, DiffFindOptions, Sort};
+use git2::{Delta, DiffFindOptions};
 
+use crate::reads::{LogQuery, LogRecord};
 use crate::{ChangeKind, Error, Oid, Repo, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -61,6 +62,9 @@ pub struct LogFilter {
     pub since: Option<i64>,
     pub until: Option<i64>,
 }
+
+/// Commits the first `git log` run reads when a filter is matched here, not by git.
+const SCAN_BATCH: usize = 2000;
 
 /// The compiled text part of a `LogFilter`.
 enum TextMatcher {
@@ -183,20 +187,11 @@ pub(crate) fn commit_info(commit: &git2::Commit, refs: Option<&RefMap>) -> Commi
     }
 }
 
-/// Whether `commit` changes `rel`. Compares tree entry ids, so it reads no blobs. A merge
-/// counts only when it differs from every parent, which matches git's default history
-/// simplification and hides merges that just carried the change along.
-pub(crate) fn touches(commit: &git2::Commit, rel: &Path) -> Result<bool> {
-    let id = entry_id(&commit.tree()?, rel);
-    if commit.parent_count() == 0 {
-        return Ok(id.is_some());
-    }
-    for parent in commit.parents() {
-        if entry_id(&parent.tree()?, rel) == id {
-            return Ok(false);
-        }
-    }
-    Ok(true)
+/// Whether the merge `commit` itself changes `rel`: it differs there from every parent.
+fn merge_changes(commit: &git2::Commit, rel: &Path) -> bool {
+    let entry = |c: &git2::Commit| c.tree().ok().and_then(|t| entry_id(&t, rel));
+    let id = entry(commit);
+    commit.parents().all(|p| entry(&p) != id)
 }
 
 pub(crate) fn entry_id(tree: &git2::Tree, rel: &Path) -> Option<Oid> {
@@ -204,25 +199,6 @@ pub(crate) fn entry_id(tree: &git2::Tree, rel: &Path) -> Option<Oid> {
         return Some(tree.id());
     }
     tree.get_path(rel).ok().map(|e| e.id())
-}
-
-/// Old path of `rel` if it was renamed between the two trees.
-pub(crate) fn rename_source(
-    repo: &git2::Repository,
-    old: &git2::Tree,
-    new: &git2::Tree,
-    rel: &Path,
-) -> Result<Option<PathBuf>> {
-    let mut diff = repo.diff_tree_to_tree(Some(old), Some(new), None)?;
-    let mut find = DiffFindOptions::new();
-    find.renames(true);
-    diff.find_similar(Some(&mut find))?;
-    for delta in diff.deltas() {
-        if delta.status() == Delta::Renamed && delta.new_file().path() == Some(rel) {
-            return Ok(delta.old_file().path().map(Path::to_path_buf));
-        }
-    }
-    Ok(None)
 }
 
 /// Files of a diff with renames detected, in git's path order.
@@ -263,72 +239,74 @@ impl Repo {
     pub fn log(&self, filter: &LogFilter, skip: usize, limit: usize) -> Result<Vec<CommitInfo>> {
         let repo = self.open()?;
         let refs = ref_map(&repo)?;
-        let mut walk = repo.revwalk()?;
-        walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
+        let mut revs: Vec<String> = Vec::new();
         if filter.branches.is_empty() {
             // An unborn branch has nothing to walk; that is an empty log, not an error.
-            if repo.head().ok().and_then(|h| h.target()).is_some() {
-                walk.push_head()?;
-            }
-            walk.push_glob("refs/heads")?;
-            walk.push_glob("refs/remotes")?;
+            revs.extend(repo.head().ok().and_then(|h| h.target()).map(|oid| oid.to_string()));
+            revs.extend(["--branches".to_string(), "--remotes".to_string()]);
         } else {
             for rev in &filter.branches {
-                let commit = repo.revparse_single(rev)?.peel_to_commit()?;
-                walk.push(commit.id())?;
+                revs.push(repo.revparse_single(rev)?.peel_to_commit()?.id().to_string());
             }
         }
         let text = TextMatcher::new(filter)?;
         let authors: Vec<String> =
             filter.authors.iter().map(|a| a.trim().to_lowercase()).filter(|a| !a.is_empty()).collect();
-        let paths: Vec<PathBuf> = filter.paths.iter().map(|p| self.rel(p)).collect();
-        let mut out = Vec::with_capacity(limit.min(1024));
-        let mut skipped = 0;
-        for oid in walk {
-            if out.len() >= limit {
-                break;
-            }
-            let oid = oid?;
-            let commit = repo.find_commit(oid)?;
-            if filter.no_merges && commit.parent_count() > 1 {
-                continue;
-            }
+        let mut paths: Vec<PathBuf> = filter.paths.iter().map(|p| self.rel(p)).collect();
+        if paths.iter().any(|p| p.as_os_str().is_empty()) {
+            // The whole repository.
+            paths.clear();
+        }
+        let query = LogQuery { revs: &revs, paths: &paths, no_merges: filter.no_merges, with_message: text.is_some() };
+        let label = |mut info: CommitInfo| {
+            info.refs = refs.get(&info.oid).cloned().unwrap_or_default();
+            info
+        };
+        let scan = paths.len() > 1 || text.is_some() || !authors.is_empty() || filter.since.is_some() || filter.until.is_some();
+        if !scan {
+            return Ok(self.log_records(&query, skip, limit)?.into_iter().map(|r| label(r.info)).collect());
+        }
+
+        let keep = |r: &LogRecord| -> bool {
+            let info = &r.info;
             if let Some((m, hash)) = &text {
-                let msg = String::from_utf8_lossy(commit.message_bytes());
                 // Without the trailing newline, so `$` anchors at the end of the text.
-                if !m.matches(msg.trim_end()) && !oid.to_string().starts_with(hash.as_str()) {
-                    continue;
+                if !m.matches(r.message.trim_end()) && !info.oid.to_string().starts_with(hash.as_str()) {
+                    return false;
                 }
             }
-            if !authors.is_empty() {
-                let sig = commit.author();
-                let name = String::from_utf8_lossy(sig.name_bytes());
-                let email = String::from_utf8_lossy(sig.email_bytes());
-                if !authors.iter().any(|a| contains_ci(&name, a) || contains_ci(&email, a)) {
-                    continue;
+            if !authors.is_empty() && !authors.iter().any(|a| contains_ci(&info.author_name, a) || contains_ci(&info.author_email, a)) {
+                return false;
+            }
+            if filter.since.is_some_and(|s| info.author_time < s) || filter.until.is_some_and(|u| info.author_time > u) {
+                return false;
+            }
+            // With several paths git lists a merge that took one path from each parent.
+            info.parents.len() < 2 || paths.len() < 2 || repo.find_commit(info.oid).is_ok_and(|c| paths.iter().any(|p| merge_changes(&c, p)))
+        };
+        // git reads the commits in growing batches until enough of them match.
+        let mut out = Vec::new();
+        let (mut read, mut matched) = (0, 0);
+        let mut batch = (skip + limit).max(SCAN_BATCH);
+        while out.len() < limit {
+            let records = self.log_records(&query, read, batch)?;
+            let end = records.len() < batch;
+            read += records.len();
+            for r in records {
+                if out.len() >= limit {
+                    break;
                 }
-            }
-            let t = commit.author().when().seconds();
-            if filter.since.is_some_and(|s| t < s) || filter.until.is_some_and(|u| t > u) {
-                continue;
-            }
-            if !paths.is_empty() {
-                let mut any = false;
-                for p in &paths {
-                    if touches(&commit, p)? {
-                        any = true;
-                        break;
+                if keep(&r) {
+                    matched += 1;
+                    if matched > skip {
+                        out.push(label(r.info));
                     }
                 }
-                if !any {
-                    continue;
-                }
             }
-            if skipped < skip {
-                skipped += 1;
-                continue;
+            if end {
+                break;
             }
-            out.push(commit_info(&commit, Some(&refs)));
+            batch *= 4;
         }
         Ok(out)
     }
@@ -337,13 +315,7 @@ impl Repo {
         let repo = self.open()?;
         let refs = ref_map(&repo)?;
         let commit = repo.find_commit(*oid)?;
-        let tree = commit.tree()?;
-        let parent_tree = match commit.parent(0) {
-            Ok(p) => Some(p.tree()?),
-            Err(_) => None,
-        };
-        let mut diff = repo.diff_tree_to_tree(parent_tree.as_ref(), Some(&tree), None)?;
-        let files = changed_files(&mut diff)?;
+        let files = self.tree_changes(commit.parent_ids().next(), commit.id())?;
         let committer = commit.committer();
         Ok(CommitDetails {
             info: commit_info(&commit, Some(&refs)),
@@ -364,32 +336,42 @@ impl Repo {
     pub fn file_history_with_paths(&self, path: &Path, limit: usize) -> Result<Vec<(CommitInfo, PathBuf)>> {
         let repo = self.open()?;
         let refs = ref_map(&repo)?;
-        let mut walk = repo.revwalk()?;
-        walk.set_sorting(Sort::TOPOLOGICAL | Sort::TIME)?;
-        if repo.head().ok().and_then(|h| h.target()).is_none() {
+        let Some(head) = repo.head().ok().and_then(|h| h.target()) else {
             return Ok(Vec::new());
-        }
-        walk.push_head()?;
+        };
+        let mut tip = head;
         let mut current = self.rel(path);
-        let mut out = Vec::new();
-        for oid in walk {
-            if out.len() >= limit {
-                break;
-            }
-            let commit = repo.find_commit(oid?)?;
-            if !touches(&commit, &current)? {
-                continue;
-            }
-            out.push((commit_info(&commit, Some(&refs)), current.clone()));
-            // The file appeared here; if it was renamed, keep following the old name.
-            if commit.parent_count() == 1 {
-                let tree = commit.tree()?;
-                let parent_tree = commit.parent(0)?.tree()?;
-                if entry_id(&parent_tree, &current).is_none() && entry_id(&tree, &current).is_some() {
-                    if let Some(src) = rename_source(&repo, &parent_tree, &tree, &current)? {
-                        current = src;
+        let mut out: Vec<(CommitInfo, PathBuf)> = Vec::new();
+        let mut skip = 0;
+        // One `git log` per name of the file. `git log --follow` cannot use the commit-graph's
+        // path filters: 9.6 s on mono against 0.1 s for a plain path.
+        while out.len() < limit {
+            let want = limit - out.len();
+            let revs = [tip.to_string()];
+            let records = self.log_records(&LogQuery { revs: &revs, paths: std::slice::from_ref(&current), no_merges: false, with_message: false }, skip, want)?;
+            let end = records.len() < want;
+            skip += records.len();
+            let mut renamed = None;
+            for r in records {
+                let mut info = r.info;
+                let commit = repo.find_commit(info.oid)?;
+                info.refs = refs.get(&info.oid).cloned().unwrap_or_default();
+                out.push((info, current.clone()));
+                // The file appeared here; if it was renamed, keep following the old name.
+                if commit.parent_count() == 1 {
+                    let parent = commit.parent(0)?;
+                    if entry_id(&parent.tree()?, &current).is_none() && entry_id(&commit.tree()?, &current).is_some() {
+                        if let Some(src) = self.rename_source(parent.id(), commit.id(), &current)? {
+                            renamed = Some((parent.id(), src));
+                            break;
+                        }
                     }
                 }
+            }
+            match renamed {
+                Some((parent, src)) => (tip, current, skip) = (parent, src, 0),
+                None if end => break,
+                None => {}
             }
         }
         Ok(out)

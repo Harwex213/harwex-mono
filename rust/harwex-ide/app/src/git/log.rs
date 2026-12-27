@@ -72,6 +72,11 @@ pub struct LogUi {
 }
 
 impl LogUi {
+    /// A view was drawn once, so ref moves matter.
+    pub fn is_drawn(&self) -> bool {
+        self.drawn
+    }
+
     /// A text filter waits for its debounce. Loads are jobs and count as in flight anyway.
     /// An entry of a closed tab expires on its own.
     pub(crate) fn filter_pending(&self) -> bool {
@@ -549,6 +554,10 @@ fn reload(state: &mut AppState, view: &mut LogView, keep: usize) {
     view.request += 1;
     view.loading = true;
     view.error = None;
+    // A reload after a ref move comes from a fresh branch list already.
+    if view.epoch == state.ws.git_ui.log.refs_epoch {
+        super::refresh::reload_branches(state);
+    }
     view.epoch = state.ws.git_ui.log.refs_epoch;
     let request = view.request;
     let filter = view.log_filter(state.ws.git_ui.log.me.as_ref());
@@ -561,16 +570,11 @@ fn reload(state: &mut AppState, view: &mut LogView, keep: usize) {
         move || {
             wait_hold(hold);
             let commits = repo.log(&filter, 0, limit).map_err(|e| e.to_string());
-            let branches = repo.branches().ok();
-            (filter, commits, branches)
+            (filter, commits)
         },
-        move |state, (filter, result, branches)| {
+        move |state, (filter, result)| {
             if state.project_generation() != generation {
                 return;
-            }
-            if let Some(b) = branches {
-                apply_branches(state, &b);
-                state.ws.git_ui.log.refs_fingerprint.get_or_insert(fingerprint(&b));
             }
             let ms = started.elapsed().as_secs_f64() * 1000.0;
             state.ws.git_ui.log.post(id, ViewMsg::Page { request, skip: 0, limit, filter, result, ms });
@@ -874,30 +878,19 @@ fn reset_job(oid: Oid, mode: ResetMode) -> Box<dyn FnOnce(&mut AppState)> {
     })
 }
 
-/// A status refresh follows every file save; the views reload only when a ref moved.
-pub fn on_git_refreshed(state: &mut AppState) {
-    if !state.ws.git_ui.log.drawn {
-        return;
+/// The branch loader finished: a moved ref reloads every Log tab.
+pub fn on_branches(state: &mut AppState, b: &ide_git::Branches) {
+    apply_branches(state, b);
+    let fp = fingerprint(b);
+    let log = &mut state.ws.git_ui.log;
+    if log.refs_fingerprint != Some(fp) {
+        log.refs_fingerprint = Some(fp);
+        // Before the first draw no commits are loaded that could be stale.
+        if log.drawn {
+            log.refs_epoch += 1;
+            state.ctx.request_repaint();
+        }
     }
-    let Some(repo) = state.ws.git.repo.clone() else { return };
-    let generation = state.project_generation();
-    state.jobs.spawn_quiet(
-        move || repo.branches().ok(),
-        move |state, b| {
-            if state.project_generation() != generation {
-                return;
-            }
-            let Some(b) = b else { return };
-            apply_branches(state, &b);
-            let fp = fingerprint(&b);
-            let log = &mut state.ws.git_ui.log;
-            if log.refs_fingerprint != Some(fp) {
-                log.refs_fingerprint = Some(fp);
-                log.refs_epoch += 1;
-                state.ctx.request_repaint();
-            }
-        },
-    );
 }
 
 /// "Today 17:05", "Yesterday 22:15", older days "01.10.2026, 13:18", like IDEA.

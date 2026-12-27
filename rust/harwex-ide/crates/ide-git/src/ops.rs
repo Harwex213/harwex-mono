@@ -314,16 +314,7 @@ impl Repo {
     // ---- Conflicts ----------------------------------------------------------------------
 
     pub fn conflicts(&self) -> Result<Vec<PathBuf>> {
-        let repo = self.open()?;
-        let index = repo.index()?;
-        let mut paths = BTreeSet::new();
-        for c in index.conflicts()? {
-            let c = c?;
-            let entry = c.our.or(c.their).or(c.ancestor);
-            if let Some(e) = entry {
-                paths.insert(PathBuf::from(String::from_utf8_lossy(&e.path).into_owned()));
-            }
-        }
+        let paths: BTreeSet<PathBuf> = self.unmerged_entries()?.into_iter().map(|e| e.path).collect();
         Ok(paths.into_iter().collect())
     }
 
@@ -331,13 +322,13 @@ impl Repo {
     pub fn conflict_sides(&self, path: &Path) -> Result<ConflictSides> {
         let repo = self.open()?;
         let rel = self.rel(path);
-        let index = repo.index()?;
+        let entries = self.index_entries(&rel)?;
         let mut sides: [Option<Vec<u8>>; 3] = [None, None, None];
         let mut found = false;
         for (slot, stage) in [1, 2, 3].into_iter().enumerate() {
-            if let Some(e) = index.get_path(&rel, stage) {
+            if let Some(e) = entries.iter().find(|e| e.stage == stage) {
                 found = true;
-                sides[slot] = Some(repo.find_blob(e.id)?.content().to_vec());
+                sides[slot] = Some(repo.find_blob(e.oid)?.content().to_vec());
             }
         }
         if !found {

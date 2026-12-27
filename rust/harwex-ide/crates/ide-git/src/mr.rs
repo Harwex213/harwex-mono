@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use crate::diff::{build, tree_blob, FileDiff};
-use crate::log::{changed_files, ChangedFile};
+use crate::log::ChangedFile;
 use crate::{Error, Oid, Repo, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,10 +35,7 @@ impl Repo {
         let tip = repo.head()?.peel_to_commit()?.id();
         let onto = repo.revparse_single(target)?.peel_to_commit()?.id();
         let base = if onto == tip { tip } else { self.merge_base(&tip, &onto, target)? };
-        let old = repo.find_commit(base)?.tree()?;
-        let new = repo.find_commit(tip)?.tree()?;
-        let mut diff = repo.diff_tree_to_tree(Some(&old), Some(&new), None)?;
-        let mut files = changed_files(&mut diff)?;
+        let mut files = self.tree_changes(Some(base), tip)?;
         files.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(MrChanges { base, tip, files })
     }

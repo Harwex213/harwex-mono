@@ -30,6 +30,8 @@ pub mod console;
 pub mod mr_diff;
 // Full and path-limited status refresh (task 067).
 pub mod refresh;
+// The offer to turn on git's file watcher in a big repository.
+pub mod watch;
 pub mod window;
 
 /// Git UI state. Each sub-module owns its own state struct.
@@ -42,6 +44,7 @@ pub struct GitUi {
     pub remote: remote::RemoteUi,
     pub conflicts: conflicts::ConflictsUi,
     pub window: window::GitWindowUi,
+    pub watch: watch::WatchUi,
     /// The bottom-left corner of the title bar's branch widget, drawn last frame. The branches
     /// popup drops down from it.
     pub branches_anchor: Option<egui::Pos2>,
@@ -80,13 +83,15 @@ pub fn log_header(state: &mut AppState, ui: &mut Ui) {
     window::header_tabs(state, ui);
 }
 
-/// Git UI settings in app storage (favourite branches), read once at startup.
+/// Git UI settings in app storage (favourite branches, the refused watcher offers), read once at startup.
 pub fn load_storage(state: &mut AppState, storage: &dyn eframe::Storage) {
     window::load_storage(state, storage);
+    watch::load_storage(state, storage);
 }
 
 pub fn save_storage(state: &AppState, storage: &mut dyn eframe::Storage) {
     window::save_storage(state, storage);
+    watch::save_storage(state, storage);
 }
 
 /// Editor context-menu actions under "Git >". `tab` is the editor tab they came from.
@@ -117,7 +122,30 @@ pub fn show_windows(state: &mut AppState, ctx: &Context) {
 /// After the shell refreshed `state.ws.git` (status and branch).
 pub fn on_git_refreshed(state: &mut AppState) {
     changes::on_git_refreshed(state);
-    log::on_git_refreshed(state);
     window::on_git_refreshed(state);
     conflicts::on_git_refreshed(state);
+}
+
+/// Some view shows the branches or follows ref moves.
+pub fn shows_branches(state: &AppState) -> bool {
+    state.ws.git_ui.log.is_drawn() || state.ws.layout.bottom == Some(crate::layout::ToolWindow::Git)
+}
+
+/// The one branch loader (`refresh::reload_branches`) finished.
+pub fn on_branches(state: &mut AppState, res: ide_git::Result<ide_git::Branches>) {
+    match res {
+        Ok(b) => {
+            log::on_branches(state, &b);
+            branches::on_branches(state, Some(b.clone()));
+            window::on_branches(state, b);
+        }
+        Err(e) => {
+            let waiting = branches::on_branches(state, None) || shows_branches(state);
+            if waiting {
+                state.notifications.error("Cannot list branches", e.to_string());
+            } else {
+                state.notifications.log_only(crate::notifications::Level::Warning, "git branches failed", e.to_string());
+            }
+        }
+    }
 }

@@ -121,7 +121,7 @@ fn open_push(state: &mut AppState, branch: Option<String>) {
         "Collecting outgoing commits",
         move || {
             // The current branch is resolved on the worker, so the list and the target agree.
-            let name = branch.or_else(|| repo.branches().ok().and_then(|b| b.current));
+            let name = branch.or_else(|| repo.current_branch_name().ok().flatten());
             let commits = match &name {
                 Some(n) => repo.outgoing_of(n),
                 None => repo.outgoing(),

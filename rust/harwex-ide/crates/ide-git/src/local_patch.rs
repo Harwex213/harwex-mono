@@ -59,7 +59,7 @@ impl Repo {
             match head {
                 Some(oid) => oid.to_string(),
                 // An unborn branch: every tracked file is new.
-                None => crate::selection::empty_tree_id()?.to_string(),
+                None => crate::reads::empty_tree_id()?.to_string(),
             }
         };
         let mut out = Vec::new();

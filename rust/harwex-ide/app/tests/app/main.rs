@@ -33,6 +33,7 @@ mod format;
 mod git_changes;
 mod git_history;
 mod git_refresh;
+mod git_watch;
 mod git_window;
 mod horizontal_scroll;
 mod instance;

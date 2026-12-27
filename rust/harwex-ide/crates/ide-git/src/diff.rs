@@ -138,11 +138,11 @@ impl Repo {
     }
 
     fn index_blob(&self, repo: &git2::Repository, rel: &Path) -> Result<Option<Vec<u8>>> {
-        let index = repo.index()?;
+        let entries = self.index_entries(rel)?;
         // During a conflict there is no stage 0; "ours" is what the user is merging into.
-        let entry = index.get_path(rel, 0).or_else(|| index.get_path(rel, 2));
+        let entry = [0, 2].iter().find_map(|s| entries.iter().find(|e| e.stage == *s));
         match entry {
-            Some(e) => Ok(Some(repo.find_blob(e.id)?.content().to_vec())),
+            Some(e) => Ok(Some(repo.find_blob(e.oid)?.content().to_vec())),
             None => Ok(None),
         }
     }
@@ -199,7 +199,7 @@ impl Repo {
         };
         if old.is_none() && new.is_some() {
             if let Some(t) = &parent_tree {
-                if let Some(src) = crate::log::rename_source(&repo, t, &tree, &rel)? {
+                if let Some(src) = self.rename_source(t.id(), tree.id(), &rel)? {
                     old = tree_blob(&repo, t, &src)?;
                     old_path = Some(src);
                 }
@@ -217,7 +217,7 @@ impl Repo {
             Some(base) if is_binary(&base) => Ok(Vec::new()),
             Some(base) => Ok(line_changes_between(&bytes_to_text(&base), worktree_text)),
             None => {
-                if repo.index()?.get_path(&rel, 0).is_some() {
+                if self.index_entries(&rel)?.iter().any(|e| e.stage == 0) {
                     Ok(line_changes_between("", worktree_text))
                 } else {
                     Ok(Vec::new())

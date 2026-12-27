@@ -365,3 +365,59 @@ fn a_slow_frame_names_its_longest_section() {
     assert!(slow.section.contains("a_slow_frame_names_its_longest_section"), "{}", slow.line());
     assert!(slow.section_took >= std::time::Duration::from_millis(60), "{}", slow.line());
 }
+
+/// Every status refresh used to start its own `Repo::branches` thread. On a monorepo they came
+/// faster than they ended, and 3500 of them blocked each other for days. However many refreshes
+/// ask, one branch run is on and at most one waits. A status does not wait for the branches.
+#[test]
+fn a_hundred_refreshes_share_one_branch_run() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+    let fx = Fixture::new(SUITE, "branch_runs");
+    let repo = changed_repo(fx.path("repo"));
+    let mut ide = Ide::open(SUITE, &repo.dir);
+    // Everyone who shows branches is on screen: the log, the branch tree and the popup.
+    ide.state_mut().ws.layout.show(harwex_ide::layout::ToolWindow::Git);
+    ide.settle();
+
+    let hold = Arc::new(AtomicBool::new(true));
+    ide.state_mut().ws.git.refresh.hold_branches = Some(hold.clone());
+    let before = ide.state().ws.git.refresh.branch_runs;
+    let statuses = |ide: &Ide| {
+        let r = &ide.state().ws.git.refresh;
+        r.full_runs + r.path_runs + r.light_runs
+    };
+    let statuses_before = statuses(&ide);
+    ide.key_mods(CTRL_SHIFT, egui::Key::Backtick);
+    repo.write("README.md", "changed\n");
+    for i in 0..100 {
+        match i % 10 {
+            0 => ide.state_mut().refresh_git(),
+            1 => fs_batch(&mut ide, &[], true),
+            _ => fs_batch(&mut ide, &[repo.dir.join("README.md")], false),
+        }
+        // The status lands although the branch run hangs.
+        ide.wait_for("status", |s| {
+            let r = &s.ws.git.refresh;
+            r.pending().is_empty() && !r.status_busy()
+        });
+        assert_eq!(ide.state().ws.git.refresh.branch_runs, before + 1, "refresh {i} started a parallel branch run");
+    }
+    assert!(statuses(&ide) >= statuses_before + 100, "the refreshes really ran");
+    assert_matches_full_status(&ide, &repo.dir, "while the branches hang");
+
+    // A ref that moved meanwhile shows after the one queued run.
+    repo.git(&["checkout", "-q", "-b", "late"]);
+    fs_batch(&mut ide, &[], true);
+    ide.wait_for("status", |s| !s.ws.git.refresh.status_busy());
+    hold.store(false, Ordering::Relaxed);
+    ide.settle();
+    ide.wait_for("branch run", |s| !s.ws.git.refresh.busy() && s.is_idle());
+    // The run on hold, the queued one, and at most the log's reload after the ref moved.
+    let runs = ide.state().ws.git.refresh.branch_runs - before;
+    assert!((2..=3).contains(&runs), "{runs} branch runs");
+    assert_eq!(ide.state().ws.git.branch.as_deref(), Some("late"));
+    let refs = ide.state().ws.git_ui.window.refs.as_ref().expect("branch tree");
+    assert_eq!(refs.branches.current.as_deref(), Some("late"), "the tree got the same result");
+    assert!(ide.has("Local branch late"), "the popup got the same result");
+}

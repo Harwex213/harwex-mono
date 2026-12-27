@@ -135,6 +135,38 @@ fn with_remote() -> (tempfile::TempDir, TestRepo, TestRepo) {
 }
 
 #[test]
+fn ahead_behind_of_every_kind_of_branch() {
+    let (_remote, _seed, t) = with_remote();
+    let count = |name: &str| {
+        let b = t.repo.branches().unwrap().local.into_iter().find(|b| b.name == name).unwrap();
+        (b.upstream, b.ahead, b.behind)
+    };
+    let main = || Some("origin/main".to_string());
+    assert_eq!(count("main"), (main(), 0, 0), "level with the upstream");
+
+    t.git(&["checkout", "-q", "--track", "-b", "feature/вперёд", "origin/main"]);
+    t.write("x.txt", "1\n");
+    t.commit_all("one");
+    t.write("x.txt", "2\n");
+    t.commit_all("two");
+    assert_eq!(count("feature/вперёд"), (main(), 2, 0));
+
+    // A local upstream (`branch.<name>.remote = .`).
+    t.git(&["branch", "-q", "--track", "stacked", "feature/вперёд"]);
+    t.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    assert_eq!(count("stacked"), (Some("feature/вперёд".into()), 1, 0));
+    t.git(&["branch", "-q", "--no-track", "alone"]);
+    assert_eq!(count("alone"), (None, 0, 0));
+
+    // The upstream ref is gone.
+    t.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
+    assert_eq!(count("feature/вперёд"), (None, 0, 0));
+    assert_eq!(t.repo.current_branch_name().unwrap().as_deref(), Some("feature/вперёд"));
+    t.git(&["checkout", "-q", "--detach"]);
+    assert_eq!(t.repo.current_branch_name().unwrap(), None);
+}
+
+#[test]
 fn branches_ahead_behind_fetch_pull_push() {
     let (_remote, seed, t) = with_remote();
     seed.write("f.txt", "2\n");
@@ -580,4 +612,26 @@ fn empty_repo_is_not_an_error() {
     assert_eq!(br.current.as_deref(), Some("main"));
     assert!(br.head.is_none());
     assert!(t.repo.status().unwrap().is_empty());
+}
+
+/// The log and the history of a file read a merge like git's history simplification: a merge
+/// that only carries a change along is not listed, and a side branch is.
+#[test]
+fn path_log_with_merges_and_filters_in_batches() {
+    let t = TestRepo::new();
+    let [a, b, c, _, m] = merged_history(&t);
+    let ids = |f: LogFilter, skip, limit| -> Vec<String> { t.repo.log(&f, skip, limit).unwrap().into_iter().map(|c| c.oid.to_string()).collect() };
+    let paths = |p_: &[&str]| LogFilter { paths: p_.iter().map(|x| p(x)).collect(), ..Default::default() };
+    assert_eq!(ids(paths(&["c.txt"]), 0, 10), std::slice::from_ref(&c));
+    let both = ids(paths(&["c.txt", "b.txt"]), 0, 10);
+    assert_eq!(both.len(), 2);
+    assert!(both.contains(&b) && both.contains(&c));
+    assert_eq!(ids(paths(&["c.txt", "b.txt"]), 1, 10), both[1..]);
+    let hist = t.repo.file_history(&p("c.txt"), 10).unwrap();
+    assert_eq!(hist.iter().map(|x| x.oid.to_string()).collect::<Vec<_>>(), [c]);
+    let all = ids(LogFilter { authors: vec!["test".into()], ..Default::default() }, 0, 100);
+    assert_eq!((all.first(), all.last(), all.len()), (Some(&m), Some(&a), 5));
+    assert_eq!(ids(LogFilter { authors: vec!["test".into()], ..Default::default() }, 3, 1), all[3..4]);
+    assert_eq!(ids(LogFilter { no_merges: true, ..Default::default() }, 0, 100).len(), 4);
+    assert!(TestRepo::new().repo.log(&LogFilter::default(), 0, 10).unwrap().is_empty(), "unborn branch");
 }

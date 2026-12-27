@@ -16,3 +16,5 @@ mod local_patch;
 mod mr;
 mod status;
 mod window;
+#[cfg(unix)]
+mod watch;

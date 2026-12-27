@@ -14,6 +14,10 @@
 //!   shell prompt's stat-only index rewrite) runs no status at all.
 //! - A newer full status cancels the running one (the CLI run is killed), so nobody waits for
 //!   a stale result and no second full status queues behind the first.
+//! - The branches have their own loader (`reload_branches`): one run per workspace at a time and
+//!   at most one more after it, whatever asks for them. The result goes to everyone who shows
+//!   branches. A status never waits for the branches. Never call `Repo::branches` anywhere
+//!   else in the app: one unguarded call per refresh once piled up 3500 blocked threads.
 //! - Every pass over the rows on the UI thread is linear: a path is matched against a set of
 //!   paths by walking its ancestors (`under`), never by comparing with each path of the set. The
 //!   rename partners and the coarsening run on the worker (task 122: an O(rows x paths) loop
@@ -23,7 +27,9 @@ use std::borrow::Borrow;
 use std::collections::HashSet;
 use std::hash::Hash;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use ide_git::{ChangeKind, FileChange, GitStamp, Repo};
 
@@ -143,6 +149,12 @@ pub struct RefreshState {
     /// The watcher saw a `.git` change that is not compared with the stamp yet.
     check_pending: bool,
     checking: bool,
+    /// The branch loader runs (`reload_branches`).
+    branches_running: bool,
+    /// Somebody asked for the branches while the loader ran: it runs once more.
+    branches_again: bool,
+    /// Tests: while set, the branch loader waits on its worker.
+    pub hold_branches: Option<Arc<AtomicBool>>,
     /// The index and HEAD that the current status reflects.
     stamp: Option<GitStamp>,
     /// Started runs, for tests and the timings log. `full_runs` counts whole-tree walks, also
@@ -151,6 +163,7 @@ pub struct RefreshState {
     pub changed_runs: u64,
     pub path_runs: u64,
     pub light_runs: u64,
+    pub branch_runs: u64,
 }
 
 impl RefreshState {
@@ -161,6 +174,11 @@ impl RefreshState {
 
     /// Some refresh is running or waiting to run.
     pub fn busy(&self) -> bool {
+        self.status_busy() || self.branches_running
+    }
+
+    /// `busy` without the branch loader, which no status waits for.
+    pub fn status_busy(&self) -> bool {
         self.full.is_some() || self.paths_running || self.checking || !self.pending.is_empty() || self.pending_own || self.check_pending
     }
 }
@@ -189,6 +207,9 @@ pub fn full(state: &mut AppState) {
     r.full_runs += 1;
     r.full_stamp_pending = true;
     r.walking = true;
+    // The branch shows at once, long before a big walk ends.
+    reload_branches(state);
+    let r = &mut state.ws.git.refresh;
     let seq = r.full_seq;
     let prev = r.stamp.clone();
     let generation = state.project_generation();
@@ -211,10 +232,9 @@ pub fn full(state: &mut AppState) {
                 maybe_check(state);
             });
             let status = repo.status();
-            let branches = repo.branches();
-            (status, branches, started.elapsed())
+            (status, started.elapsed())
         },
-        move |state, (status, branches, took)| {
+        move |state, (status, took)| {
             if state.project_generation() != generation || state.ws.git.refresh.full_seq != seq {
                 return;
             }
@@ -223,19 +243,20 @@ pub fn full(state: &mut AppState) {
             r.walking = false;
             r.full_stamp_pending = false;
             let ms = took.as_secs_f64() * 1000.0;
-            state.timings.log(format!("git status + branch in {ms:.1} ms"));
+            state.timings.log(format!("git status in {ms:.1} ms"));
             state.ws.git.status_ms = Some(ms);
             match status {
-                Ok(changes) => state.apply_status(changes),
+                Ok(changes) => {
+                    state.apply_status(changes);
+                    crate::git::watch::check(state);
+                }
                 // The stamp was recorded before the walk, but the rows are older: an
                 // incremental status must not start from it.
                 Err(e) if e.is_cancelled() => state.ws.git.refresh.stamp = None,
                 Err(e) => state.notifications.log_only(crate::notifications::Level::Warning, "git status failed", e.to_string()),
             }
-            if let Ok(b) = branches {
-                apply_branches(state, &b);
-            }
             crate::git::on_git_refreshed(state);
+            reload_branches(state);
             refresh_again(state);
             maybe_check(state);
         },
@@ -296,11 +317,10 @@ fn changed_with(state: &mut AppState, fresh: Option<GitStamp>) {
             std::thread::scope(|scope| {
                 let stamp = scope.spawn(|| fresh.or_else(|| repo.stamp(Some(&prev)).ok()));
                 let walk = changed_walk(&repo, since, known);
-                let branches = repo.branches();
-                (stamp.join().ok().flatten(), walk, branches, started.elapsed())
+                (stamp.join().ok().flatten(), walk, started.elapsed())
             })
         },
-        move |state, (stamp, walk, branches, took)| {
+        move |state, (stamp, walk, took)| {
             if state.project_generation() != generation || state.ws.git.refresh.full_seq != seq {
                 return;
             }
@@ -314,7 +334,7 @@ fn changed_with(state: &mut AppState, fresh: Option<GitStamp>) {
             state.ws.git.status_ms = Some(ms);
             let status = match walk {
                 Walk::Paths(set, rows) => {
-                    state.timings.log(format!("git status of {} changed paths + branch in {ms:.1} ms", set.len()));
+                    state.timings.log(format!("git status of {} changed paths in {ms:.1} ms", set.len()));
                     rows.map(|rows| {
                         let specs: HashSet<PathBuf> = set.into_iter().collect();
                         merge(&state.ws.git.changes, &specs, rows)
@@ -322,7 +342,7 @@ fn changed_with(state: &mut AppState, fresh: Option<GitStamp>) {
                 }
                 Walk::Full(rows) => {
                     state.ws.git.refresh.full_runs += 1;
-                    state.timings.log(format!("git status + branch in {ms:.1} ms (too many changed paths)"));
+                    state.timings.log(format!("git status in {ms:.1} ms (too many changed paths)"));
                     rows
                 }
             };
@@ -331,10 +351,8 @@ fn changed_with(state: &mut AppState, fresh: Option<GitStamp>) {
                 Err(e) if e.is_cancelled() => {}
                 Err(e) => state.notifications.log_only(crate::notifications::Level::Warning, "git status failed", e.to_string()),
             }
-            if let Ok(b) = branches {
-                apply_branches(state, &b);
-            }
             crate::git::on_git_refreshed(state);
+            reload_branches(state);
             refresh_again(state);
             maybe_check(state);
         },
@@ -473,10 +491,13 @@ fn start_paths(state: &mut AppState) {
                     Err(e) => state.notifications.log_only(crate::notifications::Level::Warning, "git status failed", e.to_string()),
                 }
                 crate::git::on_git_refreshed(state);
+                // After our own write HEAD may have moved. Otherwise only a view that shows
+                // branches needs them.
+                if own || crate::git::shows_branches(state) {
+                    reload_branches(state);
+                }
             });
-            let branches = if own { repo.branches().ok() } else { None };
-            let stamp = if own { repo.stamp(prev.as_ref()).ok() } else { None };
-            Some((stamp, branches))
+            Some(if own { repo.stamp(prev.as_ref()).ok() } else { None })
         },
         move |state, done| {
             if state.project_generation() != generation {
@@ -488,13 +509,9 @@ fn start_paths(state: &mut AppState) {
             match done {
                 // Too many paths everywhere: the whole tree is dirty.
                 None => full(state),
-                Some((stamp, branches)) => {
+                Some(stamp) => {
                     if stamp.is_some() {
                         r.stamp = stamp;
-                    }
-                    if let Some(b) = branches {
-                        apply_branches(state, &b);
-                        crate::git::on_git_refreshed(state);
                     }
                 }
             }
@@ -635,19 +652,47 @@ fn maybe_check(state: &mut AppState) {
 
 /// Branches only, for ref changes that leave the status alone.
 fn light(state: &mut AppState) {
-    let Some(repo) = repo_of(state) else { return };
     state.ws.git.refresh.light_runs += 1;
+    crate::git::on_git_refreshed(state);
+    reload_branches(state);
+}
+
+/// Reads the branches on a worker and hands them to everyone who shows them
+/// (`git::on_branches`). While a run is on, any number of calls queue one more run: the
+/// running one may have read a ref before it moved.
+pub fn reload_branches(state: &mut AppState) {
+    let Some(repo) = repo_of(state) else { return };
     let generation = state.project_generation();
+    let r = &mut state.ws.git.refresh;
+    if r.branches_running {
+        r.branches_again = true;
+        return;
+    }
+    r.branches_running = true;
+    r.branch_runs += 1;
+    let hold = r.hold_branches.clone();
     state.jobs.spawn_quiet(
-        move || repo.branches().ok(),
-        move |state, b| {
+        move || {
+            while hold.as_ref().is_some_and(|h| h.load(Ordering::Relaxed)) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            repo.branches()
+        },
+        move |state, res| {
+            // A project switch replaced the whole `RefreshState`, flags included.
             if state.project_generation() != generation {
                 return;
             }
-            if let Some(b) = b {
-                apply_branches(state, &b);
+            let r = &mut state.ws.git.refresh;
+            r.branches_running = false;
+            let again = std::mem::take(&mut r.branches_again);
+            if let Ok(b) = &res {
+                apply_branches(state, b);
             }
-            crate::git::on_git_refreshed(state);
+            crate::git::on_branches(state, res);
+            if again {
+                reload_branches(state);
+            }
         },
     );
 }

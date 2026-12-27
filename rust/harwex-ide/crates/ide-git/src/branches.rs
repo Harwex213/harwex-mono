@@ -1,7 +1,9 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use git2::BranchType;
 
+use crate::cli::Run;
 use crate::{CommandOutcome, Oid, Repo, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,25 +47,33 @@ pub struct TagInfo {
 
 const RECENT_LIMIT: usize = 10;
 
+/// The branch HEAD names. An unborn branch has no ref yet, but HEAD still names it.
+fn head_name(repo: &git2::Repository) -> Option<String> {
+    match repo.head() {
+        Ok(h) => h.shorthand().map(str::to_string),
+        Err(_) => repo.find_reference("HEAD").ok().and_then(|r| r.symbolic_target().map(|t| t.trim_start_matches("refs/heads/").to_string())),
+    }
+}
+
+/// `refs/heads/x ahead 1, behind 2` to (`x`, (1, 2)). `None` without counts (no upstream, a
+/// gone one, or nothing to push or pull).
+fn parse_track(line: &str) -> Option<(String, (usize, usize))> {
+    let (name, track) = line.split_once(' ')?;
+    let count = |word: &str| track.split(", ").find_map(|p| p.strip_prefix(word)?.trim().parse::<usize>().ok());
+    let (ahead, behind) = (count("ahead "), count("behind "));
+    if ahead.is_none() && behind.is_none() {
+        return None;
+    }
+    Some((name.strip_prefix("refs/heads/")?.to_string(), (ahead.unwrap_or(0), behind.unwrap_or(0))))
+}
+
 impl Repo {
     pub fn branches(&self) -> Result<Branches> {
         let repo = self.open()?;
         let detached = repo.head_detached().unwrap_or(false);
         let head_ref = repo.head().ok();
         let head = head_ref.as_ref().and_then(|h| h.target());
-        // An unborn branch has no ref yet, but HEAD still names it.
-        let current = if detached {
-            None
-        } else {
-            match &head_ref {
-                Some(h) => h.shorthand().map(str::to_string),
-                None => repo
-                    .find_reference("HEAD")
-                    .ok()
-                    .and_then(|r| r.symbolic_target().map(str::to_string))
-                    .map(|t| t.trim_start_matches("refs/heads/").to_string()),
-            }
-        };
+        let current = if detached { None } else { head_name(&repo) };
 
         let mut local = Vec::new();
         let mut remote = Vec::new();
@@ -86,16 +96,17 @@ impl Repo {
             };
             if kind == BranchType::Local {
                 if let Ok(up) = branch.upstream() {
-                    if let Ok(up_tip) = up.get().peel_to_commit() {
-                        let (ahead, behind) = repo.graph_ahead_behind(tip.id(), up_tip.id())?;
-                        info.ahead = ahead;
-                        info.behind = behind;
-                    }
                     info.upstream = up.name()?.map(str::to_string);
                 }
                 local.push(info);
             } else {
                 remote.push(info);
+            }
+        }
+        if local.iter().any(|b| b.upstream.is_some()) {
+            let mut counts = self.ahead_behind()?;
+            for b in &mut local {
+                (b.ahead, b.behind) = counts.remove(&b.name).unwrap_or_default();
             }
         }
         local.sort_by(|a, b| a.name.cmp(&b.name));
@@ -120,6 +131,28 @@ impl Repo {
         }
 
         Ok(Branches { current, head, detached, local, remote, recent })
+    }
+
+    /// The checked-out branch, also an unborn one; `None` while HEAD is detached. Cheap:
+    /// `branches` reads every ref.
+    pub fn current_branch_name(&self) -> Result<Option<String>> {
+        let repo = self.open()?;
+        Ok(if repo.head_detached().unwrap_or(false) { None } else { head_name(&repo) })
+    }
+
+    /// (ahead, behind) of every local branch that differs from its upstream, by short name.
+    ///
+    /// The CLI, not libgit2's `graph_ahead_behind`: git walks the commit-graph file. libgit2
+    /// rejects a file with generation data (the `GDA2` chunk, git's default) and unpacks every
+    /// commit under process-wide pack locks instead, so parallel calls block each other. The
+    /// CLI run also stops on Cancel.
+    fn ahead_behind(&self) -> Result<HashMap<String, (usize, usize)>> {
+        let env = [("GIT_OPTIONAL_LOCKS", Path::new("0"))];
+        // A ref name holds no space. `for-each-ref` never translates the track text.
+        let args = ["for-each-ref", "--format=%(refname) %(upstream:track,nobracket)", "refs/heads"];
+        let (outcome, stdout) = self.git_run(&args, Run { env: &env, ..Run::default() })?;
+        outcome.into_result()?;
+        Ok(String::from_utf8_lossy(&stdout).lines().filter_map(parse_track).collect())
     }
 
     /// Tags that point at commits, sorted by name. Checkout of a tag goes through

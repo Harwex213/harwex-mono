@@ -8,7 +8,8 @@ use git2::Sort;
 
 use crate::cli::{arg_chunks, literal_pathspec, Run};
 use crate::diff::{build, tree_blob, FileDiff};
-use crate::log::{changed_files, commit_info, entry_id, ref_map, rename_source, ChangedFile};
+use crate::log::{changed_files, commit_info, entry_id, ref_map, ChangedFile};
+use crate::reads::empty_tree_id;
 use crate::{ChangeKind, CommandOutcome, CommitInfo, Error, Oid, Repo, Result};
 
 /// Upper bound for each side of `compare_with_branch`, so comparing with an unrelated
@@ -34,11 +35,6 @@ impl Selection<'_> {
     fn newest(&self) -> &git2::Commit<'_> {
         self.commits.last().expect("selection is not empty")
     }
-}
-
-/// The empty tree's id, the base of a root commit. git knows this object without storing it.
-pub(crate) fn empty_tree_id() -> Result<Oid> {
-    Ok(Oid::hash_object(git2::ObjectType::Tree, &[])?)
 }
 
 fn first_parent_id(c: &git2::Commit) -> Option<Oid> {
@@ -168,16 +164,13 @@ impl Repo {
         let repo = self.open()?;
         let sel = select(&repo, oids)?;
         if sel.contiguous {
-            let base = parent_tree(&sel.commits[0])?;
-            let mut diff = repo.diff_tree_to_tree(base.as_ref(), Some(&sel.newest().tree()?), None)?;
-            let mut files = changed_files(&mut diff)?;
+            let mut files = self.tree_changes(first_parent_id(&sel.commits[0]), sel.newest().id())?;
             files.sort_by(|a, b| a.path.cmp(&b.path));
             return Ok(files);
         }
         let mut net = BTreeMap::new();
         for c in &sel.commits {
-            let mut diff = repo.diff_tree_to_tree(parent_tree(c)?.as_ref(), Some(&c.tree()?), None)?;
-            for f in changed_files(&mut diff)? {
+            for f in self.tree_changes(first_parent_id(c), c.id())? {
                 fold(&mut net, f);
             }
         }
@@ -225,7 +218,7 @@ impl Repo {
         };
         if old.is_none() && new.is_some() && src.is_none() {
             if let Some(t) = &base {
-                if let Some(s) = rename_source(&repo, t, &tip, &rel)? {
+                if let Some(s) = self.rename_source(t.id(), tip.id(), &rel)? {
                     old = tree_blob(&repo, t, &s)?;
                     src = Some(s);
                 }

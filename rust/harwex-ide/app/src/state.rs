@@ -137,6 +137,8 @@ pub struct AppState {
     pub terminal_store: Option<crate::terminal_store::TerminalStore>,
     /// Find in Files history (queries, masks, directories) per canonical root; app storage.
     pub find_history: HashMap<PathBuf, crate::find::FindHistory>,
+    /// Repositories where the user refused git's file watcher (`git::watch`).
+    pub git_watch_declined: std::collections::BTreeSet<PathBuf>,
     /// Global settings, autosave and sync (`settings.rs`).
     pub settings: crate::settings::AppSettings,
     /// The slow-frame guard: section times of the current frame (`frame_clock.rs`).
@@ -176,6 +178,7 @@ impl AppState {
             projects: Default::default(),
             terminal_store: None,
             find_history: HashMap::new(),
+            git_watch_declined: Default::default(),
             settings: Default::default(),
             frame_clock: Default::default(),
         };

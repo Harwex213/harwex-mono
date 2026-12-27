@@ -34,9 +34,9 @@ pub struct GitWindowUi {
     /// Favourite branches per repository workdir, as full ref names. Survives a project switch.
     pub favorites: HashMap<PathBuf, BTreeSet<String>>,
     pub refs: Option<Refs>,
-    refs_loading: bool,
-    /// The refs must be read again before the tree trusts them.
-    refs_stale: bool,
+    tags_loading: bool,
+    /// The tags must be read again before the tree trusts them.
+    tags_stale: bool,
 }
 
 impl Default for GitWindowUi {
@@ -48,8 +48,8 @@ impl Default for GitWindowUi {
             console: ConsoleUi::default(),
             favorites: HashMap::new(),
             refs: None,
-            refs_loading: false,
-            refs_stale: true,
+            tags_loading: false,
+            tags_stale: true,
         }
     }
 }
@@ -196,37 +196,52 @@ fn take_history(state: &mut AppState) {
     }
 }
 
-/// After `refresh_git`: branches may have moved, so the tree reads them again.
+/// After a status refresh: tags may have moved, so the tree reads them again. The branches
+/// come from the shared loader (`on_branches`).
 pub fn on_git_refreshed(state: &mut AppState) {
-    state.ws.git_ui.window.refs_stale = true;
+    state.ws.git_ui.window.tags_stale = true;
     if state.ws.layout.bottom == Some(ToolWindow::Git) {
-        load_refs(state);
+        load_tags(state);
     }
 }
 
-fn load_refs(state: &mut AppState) {
+/// The branch loader finished. The tree shows the branches at once; the tags follow.
+pub fn on_branches(state: &mut AppState, branches: ide_git::Branches) {
+    match &mut state.ws.git_ui.window.refs {
+        Some(r) => r.branches = branches,
+        none => *none = Some(Refs { branches, tags: Vec::new() }),
+    }
+}
+
+/// One run at a time; a refresh meanwhile leaves `tags_stale` set, which runs one more. Before
+/// the first branch list there is no tree to fill, so `tool_window` asks again.
+fn load_tags(state: &mut AppState) {
     let w = &mut state.ws.git_ui.window;
-    if w.refs_loading {
+    if w.tags_loading || w.refs.is_none() {
         return;
     }
     let Some(repo) = state.ws.git.repo.clone() else { return };
-    w.refs_loading = true;
-    w.refs_stale = false;
+    w.tags_loading = true;
+    w.tags_stale = false;
     let generation = state.project_generation();
     state.jobs.spawn_quiet(
-        move || repo.branches().and_then(|b| Ok(Refs { branches: b, tags: repo.tags()? })),
+        move || repo.tags(),
         move |state, res| {
             if state.project_generation() != generation {
                 return;
             }
             let w = &mut state.ws.git_ui.window;
-            w.refs_loading = false;
+            w.tags_loading = false;
             match res {
-                Ok(r) => w.refs = Some(r),
-                Err(e) => state.notifications.error("Cannot list branches", e.to_string()),
+                Ok(tags) => {
+                    if let Some(r) = &mut w.refs {
+                        r.tags = tags;
+                    }
+                }
+                Err(e) => state.notifications.error("Cannot list tags", e.to_string()),
             }
-            if state.ws.git_ui.window.refs_stale {
-                load_refs(state);
+            if state.ws.git_ui.window.tags_stale {
+                load_tags(state);
             }
         },
     );
@@ -381,8 +396,8 @@ pub fn tool_window(state: &mut AppState, ui: &mut Ui) {
         return;
     }
     take_history(state);
-    if state.ws.git_ui.window.refs_stale {
-        load_refs(state);
+    if state.ws.git_ui.window.tags_stale {
+        load_tags(state);
     }
     let w = &mut state.ws.git_ui.window;
     w.active = w.active.min(w.tabs.len() - 1);

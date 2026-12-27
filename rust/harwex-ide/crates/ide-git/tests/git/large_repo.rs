@@ -163,8 +163,8 @@ fn status_and_log_budgets_on_generated_large_repo() {
     assert!(incremental_time < Duration::from_millis(500), "incremental status took {incremental_time:?}");
 }
 
-/// The refresh pieces on a real repository, read-only (`GIT_OPTIONAL_LOCKS=0` reads and
-/// libgit2): `HARWEX_GIT_BENCH_REPO=<repo> cargo test --release -p ide-git --test git
+/// The refresh pieces on a real repository. Read-only, except that with `core.fsmonitor` on the
+/// full status stores git's cache in the index: `HARWEX_GIT_BENCH_REPO=<repo> cargo test --release -p ide-git --test git
 /// large_repo::bench_external_repo -- --ignored --nocapture`. `HARWEX_GIT_BENCH_BACK` sets
 /// how many commits back the "old HEAD" is (default 1).
 #[test]

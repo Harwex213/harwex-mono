@@ -139,7 +139,7 @@ fn unstaged_code(c: u8) -> Option<ChangeKind> {
     }
 }
 
-fn bytes_path(b: &[u8]) -> PathBuf {
+pub(crate) fn bytes_path(b: &[u8]) -> PathBuf {
     PathBuf::from(String::from_utf8_lossy(b).into_owned())
 }
 
@@ -182,9 +182,22 @@ impl Repo {
     /// Staged, unstaged and untracked files of the whole worktree. Staged renames are
     /// detected. The git CLI runs it, not libgit2: it is multi-threaded, it uses the
     /// repository's untracked cache and fsmonitor when they are on, and Cancel can kill it.
-    /// `GIT_OPTIONAL_LOCKS=0` keeps it from rewriting the index.
+    /// `GIT_OPTIONAL_LOCKS=0` keeps it from rewriting the index. With fsmonitor on it works on
+    /// a copy of the index instead and puts the copy back, so the next status is fast
+    /// (`watch.rs`).
     pub fn status(&self) -> Result<Vec<FileChange>> {
-        let mut out = self.status_run(STATUS_ARGS, Some(FULL_STATUS_TIMEOUT))?;
+        let repo = self.open()?;
+        let copy = if crate::watch::is_on(&repo) { crate::watch::IndexCopy::new(repo.path()).ok() } else { None };
+        let mut out = match copy {
+            Some(copy) => {
+                let env = [("GIT_INDEX_FILE", copy.path()), ("GIT_OPTIONAL_LOCKS", Path::new("1"))];
+                let (outcome, stdout) = self.git_run(STATUS_ARGS, Run { env: &env, timeout: Some(FULL_STATUS_TIMEOUT), ..Run::default() })?;
+                outcome.into_result()?;
+                copy.install();
+                parse_porcelain_v2(&stdout)?
+            }
+            None => self.status_run(STATUS_ARGS, Some(FULL_STATUS_TIMEOUT))?,
+        };
         out.sort_by(|a, b| a.path.cmp(&b.path));
         Ok(out)
     }
@@ -306,7 +319,9 @@ impl Repo {
     }
 
     /// Resets the index entries of `paths` to HEAD. Only the index changes, so libgit2 is
-    /// safe here and avoids a process spawn.
+    /// safe here. With fsmonitor on the CLI does it: libgit2 drops the fsmonitor data when it
+    /// writes the index, and the next status would walk the whole tree. Without fsmonitor
+    /// `git reset` checks every file on disk first (7 s on mono against 3-5 s here).
     pub fn unstage(&self, paths: &[PathBuf]) -> Result<()> {
         if paths.is_empty() {
             return Ok(());
@@ -320,6 +335,10 @@ impl Repo {
                 specs.push(git_path(old));
             }
         }
+        if crate::watch::is_on(&repo) {
+            let all: Vec<PathBuf> = specs.iter().map(PathBuf::from).collect();
+            return self.git_paths(&["reset", "-q"], &all);
+        }
         let head = match repo.head() {
             Ok(h) => Some(h.peel(git2::ObjectType::Commit)?),
             Err(e) if e.code() == git2::ErrorCode::UnbornBranch || e.code() == git2::ErrorCode::NotFound => None,
@@ -332,22 +351,11 @@ impl Repo {
     /// Staged renames as new path -> old path. Compares HEAD with the index only, so it never
     /// touches the worktree and stays cheap on a big repository.
     pub(crate) fn rename_sources(&self, repo: &git2::Repository) -> Result<HashMap<PathBuf, PathBuf>> {
-        let mut map = HashMap::new();
-        let Ok(head_tree) = repo.head().and_then(|h| h.peel_to_tree()) else {
-            return Ok(map);
-        };
-        let mut diff = repo.diff_tree_to_index(Some(&head_tree), None, None)?;
-        let mut find = git2::DiffFindOptions::new();
-        find.renames(true);
-        diff.find_similar(Some(&mut find))?;
-        for delta in diff.deltas() {
-            if delta.status() == git2::Delta::Renamed {
-                if let (Some(o), Some(n)) = (delta.old_file().path(), delta.new_file().path()) {
-                    map.insert(n.to_path_buf(), o.to_path_buf());
-                }
-            }
+        // An unborn branch has nothing to rename from.
+        if repo.head().is_err() {
+            return Ok(HashMap::new());
         }
-        Ok(map)
+        Ok(self.staged_renames()?.into_iter().collect())
     }
 
     /// IDEA "Rollback": tracked files go back to their HEAD content in both index and
@@ -362,7 +370,6 @@ impl Repo {
             Err(_) => None,
         };
         let renames = self.rename_sources(&repo)?;
-        let index = repo.index()?;
         let mut restore: Vec<PathBuf> = Vec::new();
         let mut drop: Vec<PathBuf> = Vec::new();
         let mut seen = HashSet::new();
@@ -385,11 +392,7 @@ impl Repo {
         if !restore.is_empty() {
             self.git_paths(&["checkout", "HEAD"], &restore)?;
         }
-        let in_index: Vec<PathBuf> = drop
-            .iter()
-            .filter(|p| index.get_path(p, 0).is_some())
-            .cloned()
-            .collect();
+        let in_index: Vec<PathBuf> = self.in_index(&repo, &drop)?.into_iter().collect();
         if !in_index.is_empty() {
             self.git_paths(&["rm", "--cached", "-q", "-r", "--ignore-unmatch"], &in_index)?;
         }
@@ -437,10 +440,10 @@ impl Repo {
 
         // `--only` refuses paths git does not know yet, so new files get added first.
         {
-            let index = repo.index()?;
+            let known = self.in_index(&repo, &rel)?;
             let unknown: Vec<PathBuf> = rel
                 .iter()
-                .filter(|p| index.get_path(p, 0).is_none() && std::fs::symlink_metadata(self.abs(p)).is_ok())
+                .filter(|p| !known.contains(*p) && std::fs::symlink_metadata(self.abs(p)).is_ok())
                 .cloned()
                 .collect();
             if !unknown.is_empty() {

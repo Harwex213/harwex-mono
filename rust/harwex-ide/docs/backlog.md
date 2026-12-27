@@ -59,8 +59,6 @@ Project tree and shell:
 - [idea] Viewers (task 095) gaps: image tabs are not restored after restart or by Cmd+Shift+T; preview mode is not persisted; animated GIF shows frame 1; SVG text not drawn. A binary `FileDiff` keeps both sides' raw bytes, check the memory on big binaries (cap by size).
 
 Git:
-- [idea] The full status on mono stays 12 s (startup, Refresh, Unstash): 9.8 s untracked walk + 2.1 s lstat. Only fsmonitor plus the untracked cache gets it near 1 s, and both need a written index (a private copy through `GIT_INDEX_FILE` in our cache, refreshed when the real index entries change) and, for fsmonitor, a daemon that writes into the user's `.git` (`-c core.fsmonitor=true`) or our own watcher as an fsmonitor hook (found in task 100).
-- [idea] Unstage takes 3.1 s on mono: libgit2 `rename_sources` + `reset_default` read the whole 108 MB index. `git reset -q -- <paths>` through the CLI is a candidate (found in task 067).
 - [idea] A cached log walker. Paging re-walks from the tip, O(skip), which matters only past 100k commits.
 
 Tests:

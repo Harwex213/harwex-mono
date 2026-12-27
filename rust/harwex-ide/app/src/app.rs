@@ -197,6 +197,8 @@ impl eframe::App for IdeApp {
         title_bar(s, ctx);
         // Right under the title bar while a merge/rebase/cherry-pick/revert is in progress.
         git::conflicts::banner(s, ctx);
+        // In a big repository without git's file watcher.
+        git::watch::banner(s, ctx);
         // Above the editor while an Unreal project has no compile database (task 085).
         crate::unreal::banner(s, ctx);
         status_bar(s, ctx);
