@@ -4681,6 +4681,16 @@ __metadata:
   languageName: unknown
   linkType: soft
 
+"@hw/youtube-downloader@workspace:packages/prototypes/youtube-downloader":
+  version: 0.0.0-use.local
+  resolution: "@hw/youtube-downloader@workspace:packages/prototypes/youtube-downloader"
+  dependencies:
+    "@hw/typescript-config": "workspace:*"
+    "@types/node": "npm:24.13.3"
+    typescript: "npm:5.9.3"
+  languageName: unknown
+  linkType: soft
+
 "@hw/zod@workspace:packages/learning/libs-investigate/zod":
   version: 0.0.0-use.local
   resolution: "@hw/zod@workspace:packages/learning/libs-investigate/zod"
