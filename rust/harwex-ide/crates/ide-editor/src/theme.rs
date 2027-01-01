@@ -63,6 +63,20 @@ pub struct EditorTheme {
     /// The fill behind a `code span` (`HlKind::InlineCode`). It is translucent, so a selection,
     /// a find match or the current line under it still shows.
     pub inline_code_background: Color32,
+    /// Breakpoints in the gutter: normal, without code behind them, all of them while muted, and
+    /// the sign on a filled dot.
+    pub breakpoint: Color32,
+    pub breakpoint_unverified: Color32,
+    pub breakpoint_muted: Color32,
+    pub breakpoint_glyph: Color32,
+    /// The run triangle in the gutter.
+    pub run_icon: Color32,
+    /// The background of the line the program stands at: in the top frame, in a caller frame.
+    pub execution_line: Color32,
+    pub execution_line_caller: Color32,
+    /// The text after a line (values of variables), and on the execution line.
+    pub line_hint: Color32,
+    pub line_hint_execution: Color32,
     /// Indexed by `HlKind as usize`.
     pub kinds: [Color32; HlKind::COUNT],
 }
@@ -140,6 +154,15 @@ impl EditorTheme {
             find_toggle_on: hex(0x2E436E),
             find_error: hex(0xF0524F),
             inline_code_background: Color32::from_rgba_premultiplied(18, 18, 18, 18),
+            breakpoint: hex(0xDB5C5C),
+            breakpoint_unverified: hex(0x6E3B3D),
+            breakpoint_muted: hex(0x6F737A),
+            breakpoint_glyph: hex(0xFFFFFF),
+            run_icon: hex(0x5FAD65),
+            execution_line: hex(0x2E436E),
+            execution_line_caller: hex(0x344038),
+            line_hint: hex(0x868A91),
+            line_hint_execution: hex(0xB4B8BF),
             kinds,
         }
     }
@@ -206,6 +229,15 @@ impl EditorTheme {
             find_toggle_on: hex(0x2E436E),
             find_error: hex(0xF0524F),
             inline_code_background: Color32::from_rgba_premultiplied(18, 18, 18, 18),
+            breakpoint: hex(0xDB5C5C),
+            breakpoint_unverified: hex(0x7D4A4A),
+            breakpoint_muted: hex(0x6F737A),
+            breakpoint_glyph: hex(0xFFFFFF),
+            run_icon: hex(0x59A869),
+            execution_line: hex(0x2D4D7A),
+            execution_line_caller: hex(0x3F4B40),
+            line_hint: hex(0x8C8C8C),
+            line_hint_execution: hex(0xB4B8BF),
             kinds,
         }
     }

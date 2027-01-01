@@ -181,6 +181,10 @@ pub struct Theme {
     // Drag and drop in the commit tree: the target group's fill and outline.
     pub drop_target_bg: Color32,
     pub drop_target_border: Color32,
+    /// Variables in the Debug window: names, strings and numbers.
+    pub debug_name: Color32,
+    pub debug_text: Color32,
+    pub debug_number: Color32,
     /// The memory indicator: the bar's track and the share of RAM in use.
     pub memory_track: Color32,
     pub memory_fill: Color32,
@@ -393,6 +397,9 @@ impl Theme {
             checkbox_fill_hover: hex(0x4682FA),
             drop_target_bg: hexa(0x3574F0, 40),
             drop_target_border: hex(0x3574F0),
+            debug_name: hex(0xC77DBB),
+            debug_text: hex(0x6AAB73),
+            debug_number: hex(0x2AACB8),
             memory_track: hex(0x1E1F22),
             memory_fill: hex(0x2E436E),
             checker_light: hex(0x3C3F44),

@@ -1,0 +1,254 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>План: отладчик Rust в harwex-ide</title>
+<style>
+:root{--bg:#fff;--fg:#1d2126;--mute:#626b76;--line:#dfe3e8;--code:#f3f5f7;--good:#17713a;--warn:#9a5b00}
+@media (prefers-color-scheme:dark){:root{--bg:#17191c;--fg:#e2e5e9;--mute:#98a1ac;--line:#33383e;--code:#22262a;--good:#6cc98c;--warn:#e0a64f}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.55 -apple-system,"Segoe UI",sans-serif}
+main{max-width:920px;margin:0 auto;padding:40px 20px 64px}
+h1{font-size:27px;line-height:1.25;margin:0 0 12px}
+h2{font-size:21px;margin:44px 0 10px}
+h3{font-size:17px;margin:28px 0 6px}
+p,li{max-width:76ch}
+li{margin-bottom:6px}
+a{color:inherit}
+.wrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:15px}
+th,td{text-align:left;vertical-align:top;padding:8px 14px 8px 0;border-bottom:1px solid var(--line)}
+th{color:var(--mute);font-weight:500}
+td.n{white-space:nowrap;font-variant-numeric:tabular-nums}
+.g{color:var(--good);font-weight:600}
+.w{color:var(--warn);font-weight:600}
+code{font:0.88em ui-monospace,Menlo,monospace;background:var(--code);padding:1px 4px;border-radius:3px;overflow-wrap:break-word}
+td.n code{white-space:nowrap}
+pre{background:var(--code);padding:14px;border-radius:6px;overflow-x:auto;line-height:1.45}
+pre code{padding:0;background:none;font-size:13px}
+.mute{color:var(--mute);font-size:14px}
+.done{border-left:3px solid var(--good);padding-left:12px}
+/* Макет IDE всегда тёмный, как сама IDE */
+.ide{min-width:780px;background:#1e1f22;color:#bcbec4;border-radius:8px;overflow:hidden;font:13px/22px ui-monospace,Menlo,monospace;border:1px solid #393b40}
+.ln{display:flex;white-space:pre}
+.ln .no{width:52px;text-align:right;padding-right:16px;color:#6f737a;flex:none}
+.ln .bp{color:#db5c5c}
+.ln.ex{background:#2e436e}
+.ln .hint{color:#868a91;font-style:italic;padding-left:28px}
+.k{color:#cf8e6d}
+.panel{border-top:1px solid #393b40;font:13px/24px -apple-system,sans-serif}
+.bar{display:flex;gap:18px;padding:6px 14px;border-bottom:1px solid #393b40;white-space:nowrap}
+.bar b{color:#fff;font-weight:500}
+.cols{display:grid;grid-template-columns:300px 1fr}
+.cols>div{padding:8px 14px}
+.cols>div+div{border-left:1px solid #393b40}
+.sel{background:#2e436e;margin:0 -14px;padding:0 14px}
+.dim{color:#868a91}
+.i1{padding-left:20px}
+</style>
+</head>
+<body><main>
+
+<h1>План: отладчик Rust в harwex-ide</h1>
+<p>Отладку выполняет готовый процесс <code>lldb-dap</code> из Xcode. IDE общается с ним по протоколу DAP (Debug Adapter Protocol), так же как с rust-analyzer по LSP. Своими остаются интерфейс, запуск через cargo, точки останова и терминал программы.</p>
+<p>Рабочая отладка получается после этапа 4. Этапы 5 и 6 приближают её к RustRover.</p>
+<p class="mute">Подход проверен 30.12.2026 на Apple Silicon: Xcode LLDB 1703, Rust 1.97.1 и 1.100.1, маленькая тестовая программа и debug-сборка самой harwex-ide. Код IDE не менялся.</p>
+
+<div class="done"><p><b>Сделано 01.01.2027.</b> Этапы 1–6 готовы. Отличия от плана:</p>
+<ul>
+<li>Выражения вычисляет сама IDE, а не LLDB. LLDB понимает их как C++ и иногда отвечает неверно.</li>
+<li>LLDB путал варианты enum: <code>None</code> выглядел как <code>Some</code>. Это исправляет скрипт внутри <code>ide-dap</code>.</li>
+<li>Окно Debug открывается уже при сборке, а не только на остановке.</li>
+<li>На самой harwex-ide первая остановка приходит через 4,2–4,5 с, шаг занимает 23 мс.</li>
+</ul>
+<p>Остальной текст описывает план до начала работы. Как пользоваться: <code>docs/usage.md</code>, раздел «Отладчик (Rust)».</p></div>
+
+<h2>Что показала проверка</h2>
+<div class="wrap"><table>
+<tr><th>Что проверено</th><th>Результат</th><th>Вывод для плана</th></tr>
+<tr><td>Точки останова, условие <code>i == 3</code>, сообщение в лог, остановка на panic</td><td class="g">работает</td><td>Берём готовое из DAP</td></tr>
+<tr><td>Шаг вместе со стеком и переменными</td><td class="n g">≈ 24 мс</td><td>Бюджет 100 мс достижим</td></tr>
+<tr><td>Запуск до первой остановки</td><td class="n">1,2–1,9 с; harwex-ide 2,8–4,7 с</td><td>Нужен индикатор «Starting debugger». Самый первый запуск занял 7 с</td></tr>
+<tr><td>Значения без скриптов Rust</td><td class="w">нечитаемо</td><td><code>String</code> виден как адрес</td></tr>
+<tr><td>Значения со скриптами из toolchain</td><td class="g">работает</td><td><code>"Привет"</code>, <code>Some(7)</code>, <code>Rect(3, 4)</code>, <code>size=3</code></td></tr>
+<tr><td>Имена простых типов</td><td class="w">как в C</td><td><code>unsigned int</code> вместо <code>u32</code>: переводим сами</td></tr>
+<tr><td>Выражения</td><td class="w">частично</td><td><code>total + 1</code>, <code>user.age</code>, <code>nums[1]</code> работают. Методы, например <code>nums.len()</code>, нет</td></tr>
+<tr><td>Запуск через <code>runInTerminal</code></td><td class="w">зависает</td><td>macOS не дала отладчику подключиться к процессу. Этот режим не используем</td></tr>
+<tr><td>Вывод через терминал, который создала IDE</td><td class="g">работает</td><td>Программа видит настоящий терминал</td></tr>
+<tr><td>Память адаптера на harwex-ide</td><td class="n w">≈ 2,1 ГБ RSS</td><td>Показываем в индикаторе памяти. Две настройки LLDB её не снизили</td></tr>
+<tr><td>Step Into на <code>Arc::new(5)</code></td><td class="w">уходит в std</td><td>Фильтр LLDB не помог, нужен свой обход</td></tr>
+</table></div>
+
+<h2>Как это будет выглядеть</h2>
+<div class="wrap"><div class="ide" role="img" aria-label="Макет: редактор с точкой останова и текущей строкой, под ним окно Debug со стеком и переменными">
+<div class="ln"><span class="no">7</span><span><span class="k">fn</span> work(i: u32, u: &amp;User) -> u32 {</span><span class="hint">i: 3   u: &amp;User</span></div>
+<div class="ln"><span class="no bp">●</span><span>    <span class="k">let</span> doubled = i * 2;</span><span class="hint">doubled: 6</span></div>
+<div class="ln ex"><span class="no">9</span><span>    <span class="k">let</span> len = u.name.len() <span class="k">as</span> u32;</span></div>
+<div class="ln"><span class="no">10</span><span>    doubled + len</span></div>
+<div class="panel">
+<div class="bar"><b>Debug</b><span>probe ×</span><span class="dim">|</span><span>↻ Rerun</span><span>▶ Resume</span><span>⏸ Pause</span><span>■ Stop</span><span class="dim">|</span><span>Over</span><span>Into</span><span>Out</span><span class="dim">|</span><span>Mute</span><span class="dim">Console</span></div>
+<div class="cols"><div><div class="dim">main · paused</div><div class="sel">work, main.rs:9</div><div>main, main.rs:27</div><div class="dim">10 library frames</div></div>
+<div><div class="dim">Evaluate or add a watch…</div><div>▸ u = {name: "Bob", age: 5} <span class="dim">&amp;User</span></div><div class="i1">name = "Bob" <span class="dim">String</span></div><div class="i1">age = 5 <span class="dim">u32</span></div><div>doubled = 6 <span class="dim">u32</span></div></div></div>
+</div></div></div>
+<p>Кнопки находятся в шапке окна Debug. В заголовок окна IDE их не добавляем: <code>app/CLAUDE.md</code> это запрещает.</p>
+
+<h2>Сравнение с RustRover</h2>
+<div class="wrap"><table>
+<tr><th>Возможность</th><th>Этап</th><th>Отличие</th></tr>
+<tr><td>Точки останова на строке</td><td class="n">2</td><td>нет</td></tr>
+<tr><td>Значок ▶ у <code>main</code> и тестов, Run и Debug</td><td class="n">3</td><td>нет</td></tr>
+<tr><td>Стек, потоки, переменные, консоль, шаги</td><td class="n">4</td><td>нет</td></tr>
+<tr><td>Значения прямо в строках кода и при наведении</td><td class="n">5</td><td>нет</td></tr>
+<tr><td>Watches, Evaluate, изменение значения</td><td class="n">5</td><td>без вызова методов Rust; изменяются только простые значения</td></tr>
+<tr><td>Условие, лог, временная точка, Mute, список точек</td><td class="n">6</td><td>группы и цепочки точек не делаем</td></tr>
+<tr><td>Остановка на panic</td><td class="n">6</td><td>нет</td></tr>
+<tr><td>Run to Cursor</td><td class="n">6</td><td>нет</td></tr>
+<tr><td>Консоль LLDB</td><td class="n">6</td><td>нет</td></tr>
+<tr><td>Attach, Memory View, Smart Step Into, удалённая отладка, Windows</td><td class="n">позже</td><td>не входит в этот план</td></tr>
+</table></div>
+
+<h2>Архитектура</h2>
+<pre><code>app/src/debug/            состояние, окно Debug, запуск, точки останова
+   │         │
+   │         └── ide-term      терминал программы (PTY без дочернего процесса)
+   ▼
+crates/ide-dap            протокол DAP, типы, поиск адаптера; без UI
+   │ stdin/stdout, формат сообщений из ide_lsp::framing
+   ▼
+lldb-dap → debugserver → программа</code></pre>
+
+<h3>Решения</h3>
+<ul>
+<li><b>Адаптер: <code>lldb-dap</code>.</b> Он уже есть вместе с Xcode, ничего скачивать не нужно. Порядок поиска: <code>[debug] adapter</code> в <code>ide.toml</code>, <code>PATH</code>, <code>xcrun -f lldb-dap</code>. Если его нет, IDE показывает причину и команду установки.</li>
+<li><b>Запасной вариант: CodeLLDB</b> (MIT, архив 45 МБ). Его простые выражения работают с уже отформатированными значениями. Переходим на него, только если ограничения <code>lldb-dap</code> помешают в работе.</li>
+<li><b>Отдельный crate <code>ide-dap</code>.</b> Формат сообщений у DAP и LSP одинаковый, поэтому чтение берём из <code>ide_lsp::framing</code>. <code>LspClient</code> не подходит: он сам перезапускает процесс, а сессию отладки перезапускать нельзя.</li>
+<li><b>Что можно запустить, говорит rust-analyzer</b> через <code>experimental/runnables</code>. Свой разбор <code>#[test]</code> нарушил бы правило 3 архитектуры.</li>
+<li><b>Одна сессия на проект.</b> Повторный Debug предлагает остановить текущую. Идентификатор сессии закладываем сразу, чтобы потом добавить вкладки.</li>
+</ul>
+
+<h3>Состояния сессии</h3>
+<pre><code>Building → Starting → Running ⇄ Paused → Ended
+    └──────────┴──── ошибка или Stop ──────↑</code></pre>
+<ul>
+<li>Поток чтения передаёт события через <code>jobs.post</code>. UI никогда не ждёт адаптер.</li>
+<li>У каждого события есть номер сессии, у каждого запроса данных есть номер остановки. Устаревшие ответы отбрасываем: после Resume ссылки на переменные недействительны.</li>
+<li>Детей переменной запрашиваем при раскрытии, большие коллекции порциями по 100. <code>Globals</code> и <code>Registers</code> сами не загружаем.</li>
+<li><code>is_idle()</code> учитывает запросы в пути, но не саму работающую программу. Иначе тесты никогда не дождутся простоя.</li>
+<li>Процессы адаптера и программы попадают в <code>Workspace::owned_pids()</code> и останавливаются в <code>Workspace::shutdown()</code>.</li>
+</ul>
+
+<h2>Этапы</h2>
+<p>Этапы 1 и 2 независимы, их можно делать параллельно. Остальные идут по порядку.</p>
+
+<h3>1. Клиент DAP: <code>crates/ide-dap</code></h3>
+<ul>
+<li>Запуск процесса, запросы с таймаутом, события, корректная остановка всей группы процессов.</li>
+<li>Порядок старта: <code>initialize</code>, <code>launch</code>, событие <code>initialized</code>, точки останова, <code>configurationDone</code>. Ответ на <code>launch</code> может прийти позже остальных, ждать его сразу нельзя.</li>
+<li>Скрипты Rust из <code>$(rustc --print sysroot)/lib/rustlib/etc</code>: всегда <code>lldb_lookup.py</code>, а <code>lldb_commands</code> только если файл есть. В 1.97.1 он есть, в 1.100.1 уже нет.</li>
+<li>Перевод строк и колонок в 0-based в одном месте. Перевод типов: <code>unsigned int</code> в <code>u32</code> и так далее. <code>unsigned long</code> неоднозначен (<code>u64</code> или <code>usize</code>), показываем <code>u64/usize</code>.</li>
+<li>Сценарный поддельный адаптер, как <code>ide-lsp-fake-server</code>.</li>
+</ul>
+<p class="done"><b>Готово, когда</b> тесты на поддельном адаптере проходят полный цикл, обрыв процесса, таймаут и устаревший ответ.</p>
+
+<h3>2. Точки останова в редакторе</h3>
+<ul>
+<li><code>EditorView::breakpoints(...)</code> и отрисовка в <code>view.rs</code>, отдельно для режима переноса строк (<code>wrap_gutter</code>).</li>
+<li>Клик по номеру строки ставит точку. Клик по цветной полоске изменений по-прежнему открывает git. Сейчас оба клика приходят как <code>gutter_clicked</code>, их нужно разделить.</li>
+<li>Точки сдвигаются вместе с текстом через <code>Document::changes_since</code>, как диагностика.</li>
+<li>Хранятся в состоянии проекта (<code>persist.rs</code>) под отдельным ключом, в репозиторий не попадают.</li>
+<li>Виды: активная, выключенная, неподтверждённая. Если отладчик перенёс точку на другую строку, показываем её там.</li>
+</ul>
+<p class="done"><b>Готово, когда</b> точка переживает правку выше неё, закрытие вкладки и перезапуск IDE, а бюджеты скорости редактора не изменились.</p>
+
+<h3>3. Сборка и запуск</h3>
+<ul>
+<li>Значок ▶ у <code>main</code> и тестов с меню Run и Debug. Список последних запусков в окне Debug.</li>
+<li>Сборка: <code>cargo build</code> или <code>cargo test --no-run</code> с <code>--message-format=json</code>. Путь к программе берём из поля <code>executable</code>. Ошибки сборки показываем в Console со ссылками на файлы.</li>
+<li>Один тест запускаем с <code>--exact --nocapture --test-threads=1</code>. Рабочая папка теста: корень пакета. Для <code>main</code>: корень workspace.</li>
+<li>Программу запускаем сами, минуя <code>cargo run</code>, поэтому выставляем нужные переменные: <code>CARGO_MANIFEST_DIR</code> и путь к динамическим библиотекам.</li>
+<li>В <code>ide-term</code> добавляем терминал без дочернего процесса. Его имя (<code>tty_name()</code>) передаём в LLDB через <code>target.input-path</code>, <code>output-path</code> и <code>error-path</code>.</li>
+<li>Настройки в <code>ide.toml</code>:</li>
+</ul>
+<pre><code>[debug]
+adapter = "/path/to/lldb-dap"    # по умолчанию PATH, затем xcrun
+
+[[debug.config]]
+name = "server"
+package = "server"
+bin = "server"
+args = ["--port", "8080"]
+env = { RUST_LOG = "debug" }
+features = ["dev"]</code></pre>
+<p class="done"><b>Готово, когда</b> из значка запускаются программа и один тест, ввод и вывод идут через терминал, а Stop не оставляет процессов.</p>
+
+<h3>4. Окно Debug и шаги <span class="g">(первая рабочая версия)</span></h3>
+<ul>
+<li>Новый <code>ToolWindow::Debug</code> в нижней группе. При остановке окно открывается само.</li>
+<li>Слева потоки и стек, справа переменные, отдельно Console. Подряд идущие кадры std и зависимостей свёрнуты.</li>
+<li>При остановке открывается файл, строка подсвечивается. Готовый <code>LineBand</code> не работает с переносом строк, это нужно доделать.</li>
+<li>Пути <code>/rustc/&lt;hash&gt;/library</code> переводим в локальный <code>rust-src</code>, чтобы кадры std открывались.</li>
+<li>Step Into: если остановились в std или зависимости, IDE делает Step Out и повторяет вход, не больше 5 раз. Force Step Into этот обход отключает.</li>
+</ul>
+<p class="done"><b>Готово, когда</b> можно поставить точку, запустить тест, пройти по шагам, посмотреть <code>String</code>, <code>Vec</code>, <code>HashMap</code>, <code>Option</code> и свой enum, затем продолжить.</p>
+
+<h3>5. Значения и выражения</h3>
+<ul>
+<li>Значения в конце строк. Нужен новый слой в <code>EditorView</code>: сейчас редактор не умеет рисовать текст после строки. Имена берём из переменных кадра и показываем только на видимых строках функции до текущей.</li>
+<li>Значение при наведении, выше типа от rust-analyzer.</li>
+<li>Watches, Evaluate, изменение простых значений.</li>
+<li>Для вызова метода вместо ошибки C++ пишем: «Вызов методов Rust не поддерживается». <code>x.len()</code> для <code>Vec</code> и <code>String</code> вычисляем сами из числа элементов.</li>
+</ul>
+<p class="done"><b>Готово, когда</b> значения обновляются после каждого шага, а прокрутка файла остаётся в бюджете.</p>
+
+<h3>6. Свойства точек и удобства</h3>
+<ul>
+<li>Окно свойств по правому клику: условие, лог, число срабатываний, «удалить после срабатывания». Общий список точек.</li>
+<li>Остановка на panic: точка на функции <code>rust_panic</code>, включена по умолчанию. IDE сразу выбирает в стеке первый кадр проекта.</li>
+<li>Run to Cursor через временную точку, Mute Breakpoints, вкладка LLDB для прямых команд.</li>
+<li>Редактирование запусков в Settings, страница Keymap, раздел в <code>docs/usage.md</code>.</li>
+</ul>
+<p class="done"><b>Готово, когда</b> строки таблицы сравнения для этапов 2–6 проверены вручную на harwex-ide.</p>
+
+<h2>Клавиши</h2>
+<div class="wrap"><table>
+<tr><th>Действие</th><th>Клавиши</th><th>Действие</th><th>Клавиши</th></tr>
+<tr><td>Debug / Run</td><td class="n">⌃D / ⌃R</td><td>Точка останова</td><td class="n">⌘F8</td></tr>
+<tr><td>Step Over</td><td class="n">F8</td><td>Список точек</td><td class="n">⇧⌘F8</td></tr>
+<tr><td>Step Into / Force</td><td class="n">F7 / ⌥⇧F7</td><td>Evaluate</td><td class="n">⌥F8</td></tr>
+<tr><td>Step Out</td><td class="n">⇧F8</td><td>Run to Cursor</td><td class="n">⌥F9</td></tr>
+<tr><td>Resume</td><td class="n">⌥⌘R</td><td>Окно Debug</td><td class="n">⌘5</td></tr>
+<tr><td>Stop</td><td class="n">⌘F2</td><td></td><td></td></tr>
+</table></div>
+<p class="mute">Набор взят по памяти из раскладки macOS в JetBrains; в этапе 4 его нужно сверить с RustRover. F7 уже занята в diff («следующее изменение»), поэтому во вкладке diff она остаётся за diff. Клавиши обрабатываются после проверки терминала, чтобы ⌃D и ⌃R в нём работали как обычно.</p>
+
+<h2>Тесты и бюджеты</h2>
+<ul>
+<li>Основные тесты идут на поддельном адаптере: протокол, окно Debug, снимки экрана. Они не требуют Xcode.</li>
+<li>Настоящий <code>lldb-dap</code> проверяет отдельная команда <code>cargo xtask debug-smoke</code>. В общий набор её включать нельзя: <code>clean-check</code> не допускает пропущенных тестов, а версия Xcode не закреплена.</li>
+<li>В <code>debug-smoke</code> проверяем вывод значений для каждой закреплённой версии Rust: скрипты меняются между версиями.</li>
+<li>Бюджеты: шаг до показа стека и переменных меньше 100 мс, реакция на клик по точке в том же кадре, кадр редактора с точками и значениями в прежних пределах.</li>
+</ul>
+
+<h2>Риски</h2>
+<div class="wrap"><table>
+<tr><th>Риск</th><th>Что делаем</th></tr>
+<tr><td>2 ГБ памяти на большой программе. Часть этого числа может быть отображёнными файлами</td><td>Останавливаем адаптер сразу после сессии. В этапе 3 измеряем настоящий расход и пробуем <code>debug = "line-tables-only"</code> для зависимостей</td></tr>
+<tr><td>Ctrl+C в терминале может не дойти до программы: он не управляющий терминал для неё</td><td>Проверяем в этапе 3. Pause и Stop работают через DAP и от этого не зависят</td></tr>
+<tr><td>Обновление Xcode меняет поведение адаптера</td><td><code>debug-smoke</code> после обновления, путь к другому адаптеру в <code>ide.toml</code></td></tr>
+<tr><td>macOS спросит пароль разработчика при первой отладке</td><td>В проверке обычный запуск прошёл при выключенном Developer Mode. Если LLDB вернёт отказ, показываем подсказку про <code>DevToolsSecurity -enable</code></td></tr>
+<tr><td>Release-сборка: переменные недоступны, строки прыгают</td><td>По умолчанию отлаживаем профиль <code>dev</code>. Для сборки без отладочной информации показываем предупреждение</td></tr>
+<tr><td>В async-коде стек показывает внутренности runtime</td><td>Сворачиваем кадры библиотек. Логический стек async в план не входит</td></tr>
+</table></div>
+
+<h2>Не проверено</h2>
+<ul>
+<li>Pause, многопоточные и async-программы, динамические библиотеки.</li>
+<li>Attach к уже запущенной программе. Не запускал: macOS может показать запрос пароля.</li>
+<li>CodeLLDB: сведения взяты из его документации.</li>
+<li>Ответ rust-analyzer на <code>experimental/runnables</code> в нашей закреплённой версии. Это первая проверка этапа 3.</li>
+</ul>
+
+<p class="mute">Источники: RustRover: <a href="https://www.jetbrains.com/help/rust/using-breakpoints.html">точки останова</a>, <a href="https://www.jetbrains.com/help/rust/debug-tool-window.html">окно Debug</a>, <a href="https://www.jetbrains.com/help/rust/stepping-through-the-program.html">шаги</a>, <a href="https://www.jetbrains.com/help/rust/rust-switch-debuggers-and-renderers.html">отображение значений</a>. Адаптеры: <a href="https://github.com/llvm/llvm-project/blob/main/lldb/tools/lldb-dap/README.md">lldb-dap</a>, <a href="https://github.com/vadimcn/codelldb/blob/master/MANUAL.md">CodeLLDB</a>.</p>
+
+</main></body></html>

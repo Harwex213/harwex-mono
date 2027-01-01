@@ -26,3 +26,5 @@ regex = "1"
 
 [dev-dependencies]
 eframe.workspace = true
+# The same features as in `app`, so both crates share one build of it.
+egui_kittest = { version = "0.31", features = ["wgpu", "snapshot", "eframe"] }

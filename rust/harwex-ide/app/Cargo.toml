@@ -9,6 +9,7 @@ dunce.workspace = true
 eframe.workspace = true
 egui.workspace = true
 ide-git = { path = "../crates/ide-git" }
+ide-dap = { path = "../crates/ide-dap" }
 ide-lsp = { path = "../crates/ide-lsp" }
 ide-ts = { path = "../crates/ide-ts" }
 ide-editor = { path = "../crates/ide-editor" }

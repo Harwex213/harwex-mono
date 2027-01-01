@@ -5,6 +5,7 @@
 
 pub mod carets;
 mod conf;
+mod debug_marks;
 mod document;
 pub mod editing;
 mod find;
@@ -13,6 +14,7 @@ mod highlight;
 pub mod keys;
 mod language;
 mod layout;
+mod line_marks;
 mod occurrences;
 mod search;
 mod theme;
@@ -20,6 +22,8 @@ mod view;
 pub mod wrap;
 
 pub use carets::Carets;
+pub use ropey::Rope;
+pub use debug_marks::{BreakpointKind, BreakpointLook, ExecutionLine, GutterIcon, GutterIconKind};
 pub use document::{Document, EditKind, Indent, Position, Selection, TextChange, TextSnapshot};
 pub use find::{FindState, Match, MAX_MATCHES};
 pub use search::{preserve_case, FindOptions, Matcher, SearchFilter, Template};

@@ -1081,9 +1081,18 @@ fn body(state: &mut AppState, ui: &mut Ui, tab: &mut FindTab) -> Vec<Action> {
         }))
         .show_inside(&mut rest_ui, |ui| {
             let clicks = state.clicks;
-            tree(ui, &root, tab, clicks, &mut actions);
+            tree(ui, &root, tab, clicks, state.deterministic, &mut actions);
         });
     actions
+}
+
+/// A spinner's angle follows the clock, so snapshots leave it out; its room stays.
+fn spinner(ui: &mut Ui, deterministic: bool) {
+    if deterministic {
+        ui.allocate_space(egui::Vec2::splat(ui.spacing().interact_size.y));
+    } else {
+        ui.spinner();
+    }
 }
 
 fn tree(
@@ -1091,13 +1100,14 @@ fn tree(
     root: &Path,
     tab: &mut FindTab,
     clicks: crate::clicks::Clicks,
+    deterministic: bool,
     actions: &mut Vec<Action>,
 ) {
     let t = &T;
     if tab.searching && tab.items.is_empty() {
         let text = tab.progress_text().unwrap_or_else(|| "Searching...".into());
         ui.horizontal(|ui| {
-            ui.spinner();
+            spinner(ui, deterministic);
             ui.label(RichText::new(text).color(t.text_dim));
         });
         return;
@@ -1106,7 +1116,7 @@ fn tree(
         // Results stream in: the progress line stays above them.
         let text = tab.progress_text().unwrap_or_else(|| "Searching...".into());
         ui.horizontal(|ui| {
-            ui.spinner();
+            spinner(ui, deterministic);
             ui.label(RichText::new(text).color(t.text_dim));
         });
     }

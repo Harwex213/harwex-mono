@@ -21,6 +21,8 @@ pub enum ToolWindow {
     Git,
     /// Errors and warnings of the current file.
     Problems,
+    /// The running program: frames, variables and console. Body drawn by `debug::window`.
+    Debug,
     Terminal,
     Notifications,
 }
@@ -33,7 +35,7 @@ pub enum Side {
 
 impl ToolWindow {
     pub const LEFT: [ToolWindow; 2] = [ToolWindow::Project, ToolWindow::Commit];
-    pub const BOTTOM: [ToolWindow; 5] = [ToolWindow::Find, ToolWindow::Git, ToolWindow::Problems, ToolWindow::Terminal, ToolWindow::Notifications];
+    pub const BOTTOM: [ToolWindow; 6] = [ToolWindow::Find, ToolWindow::Git, ToolWindow::Problems, ToolWindow::Debug, ToolWindow::Terminal, ToolWindow::Notifications];
 
     pub fn title(self) -> &'static str {
         match self {
@@ -42,6 +44,7 @@ impl ToolWindow {
             ToolWindow::Find => "Find",
             ToolWindow::Git => "Git",
             ToolWindow::Problems => "Problems",
+            ToolWindow::Debug => "Debug",
             ToolWindow::Terminal => "Terminal",
             ToolWindow::Notifications => "Notifications",
         }
@@ -135,6 +138,7 @@ impl ToolWindow {
             ToolWindow::Find => Icon::Find,
             ToolWindow::Git => Icon::Branch,
             ToolWindow::Problems => Icon::Problems,
+            ToolWindow::Debug => Icon::Debug,
             ToolWindow::Terminal => Icon::Terminal,
             ToolWindow::Notifications => Icon::Notifications,
         }
@@ -150,10 +154,12 @@ impl ToolWindow {
             ToolWindow::Commit if mac => "⌘0",
             ToolWindow::Git if mac => "⌘9",
             ToolWindow::Problems if mac => "⌘6",
+            ToolWindow::Debug if mac => "⌘5",
             ToolWindow::Project => "⌥1",
             ToolWindow::Commit => "⌥0",
             ToolWindow::Git => "⌥9",
             ToolWindow::Problems => "⌥6",
+            ToolWindow::Debug => "⌥5",
             ToolWindow::Terminal => "⌥F12",
             ToolWindow::Find | ToolWindow::Notifications => "",
         }
@@ -167,6 +173,7 @@ impl ToolWindow {
             egui::Key::Num0 => Some(ToolWindow::Commit),
             egui::Key::Num9 => Some(ToolWindow::Git),
             egui::Key::Num6 => Some(ToolWindow::Problems),
+            egui::Key::Num5 => Some(ToolWindow::Debug),
             _ => None,
         }
     }

@@ -147,6 +147,7 @@ impl IdeApp {
         if let Some(storage) = storage {
             git::load_storage(&mut state, storage);
             find::load_storage(&mut state, storage);
+            crate::debug::breakpoints::load_storage(&mut state, storage);
             restore = crate::persist::load(&mut state, storage);
         }
         if options.restore_last_folder {
@@ -206,7 +207,9 @@ impl eframe::App for IdeApp {
         let t = &theme::T;
         let unread = s.notifications.unread;
         let (terminals, changes) = (s.ws.terminals.len(), s.ws.git.changes.len());
+        let program = s.ws.debug.is_active();
         let badge = |w: ToolWindow| match w {
+            ToolWindow::Debug if program => layout::StripBadge::Dot,
             ToolWindow::Notifications if unread > 0 => layout::StripBadge::Dot,
             ToolWindow::Terminal => layout::StripBadge::Count(terminals),
             ToolWindow::Commit => layout::StripBadge::Count(changes),
@@ -264,6 +267,7 @@ impl eframe::App for IdeApp {
         crate::lang::npm::show_popup(s, ctx);
         crate::rename_symbol::show(s, ctx);
         crate::unreal::show(s, ctx);
+        crate::debug::show_popups(s, ctx);
         breadcrumbs::show_popup(s, ctx);
         crate::projects_popup::show(s, ctx);
         confirm_close(s, ctx);
@@ -302,6 +306,7 @@ impl eframe::App for IdeApp {
         crate::persist::save(&mut self.state, storage);
         git::save_storage(&self.state, storage);
         find::save_storage(&self.state, storage);
+        crate::debug::breakpoints::save_storage(&mut self.state, storage);
         crate::settings::save_storage(&self.state, storage);
         // Terminal tabs live in their own database; this refreshes the shells' directories.
         crate::terminal::save_all(&mut self.state);
@@ -364,6 +369,13 @@ fn shortcuts(s: &mut AppState, ctx: &Context) {
     s.ws.tabs.take_escape(ctx);
     // A focused terminal gets every key except Alt+F12 and Escape.
     if crate::terminal::shortcuts(s, ctx) {
+        return;
+    }
+    // The program of the Debug console reads its keys like a shell does; the debugger keeps its
+    // function keys there.
+    let console = crate::debug::console_has_focus(s, ctx);
+    crate::debug::shortcuts(s, ctx, console);
+    if console {
         return;
     }
     arm_tool_escape(s, ctx);
@@ -804,6 +816,7 @@ fn tool_window(s: &mut AppState, ui: &mut egui::Ui, w: ToolWindow) {
             ToolWindow::Terminal => crate::terminal::header_tabs(s, ui),
             ToolWindow::Git => git::log_header(s, ui),
             ToolWindow::Find => crate::find_window::header_tabs(s, ui),
+            ToolWindow::Debug => crate::debug::window::header(s, ui),
             _ => {}
         };
         let actions = |ui: &mut egui::Ui| {
@@ -970,7 +983,7 @@ fn activated_tool_window_id() -> Id {
     crate::workspace::wid("activated-tool-window")
 }
 
-/// IDEA's tool window keys: ⌘1 Project, ⌘0 Commit, ⌘9 Git, ⌘6 Problems (Alt+F12 Terminal is
+/// IDEA's tool window keys: ⌘1 Project, ⌘0 Commit, ⌘9 Git, ⌘6 Problems, ⌘5 Debug (Alt+F12 Terminal is
 /// in `terminal::shortcuts`), and ⇧⌘F12 Hide All Tool Windows, which restores them when
 /// pressed again.
 fn tool_window_keys(s: &mut AppState, ctx: &Context) {
@@ -1000,7 +1013,7 @@ fn tool_window_keys(s: &mut AppState, ctx: &Context) {
         if !exact {
             return None;
         }
-        [Key::Num1, Key::Num0, Key::Num9, Key::Num6].into_iter().find(|&k| i.consume_key(mods, k))
+        [Key::Num1, Key::Num0, Key::Num9, Key::Num6, Key::Num5].into_iter().find(|&k| i.consume_key(mods, k))
     });
     if let Some(w) = digit.and_then(ToolWindow::for_digit) {
         activate_tool_window(s, ctx, w);
@@ -1110,6 +1123,7 @@ fn tool_window_body(s: &mut AppState, ui: &mut egui::Ui, w: ToolWindow) {
         ToolWindow::Find => crate::find_window::show(s, ui),
         ToolWindow::Git => git::log_tool_window(s, ui),
         ToolWindow::Problems => crate::diagnostics::problems::tool_window(s, ui),
+        ToolWindow::Debug => crate::debug::window::show(s, ui),
         ToolWindow::Terminal => crate::terminal::tool_window(s, ui),
         ToolWindow::Notifications => s.notifications.show_log(ui),
     }
@@ -1153,7 +1167,7 @@ fn editor_area(s: &mut AppState, ui: &mut egui::Ui) {
     let font_size = s.settings.global.editor.font_size;
     let backups = crate::save::backups(s);
     let AppState { ws, jobs, notifications, editor_theme, .. } = &mut *s;
-    let crate::workspace::Workspace { tabs, project, git: git_info, commands, .. } = ws;
+    let crate::workspace::Workspace { tabs, project, git: git_info, commands, debug, .. } = ws;
     // A custom tab that edits a file's document in place borrows that file's editor tab.
     let shared = match tabs.get(active).map(|t| &t.content) {
         Some(TabContent::Custom(c)) => c.shared_editor().and_then(|p| tabs.editor_by_path(&p)),
@@ -1164,10 +1178,18 @@ fn editor_area(s: &mut AppState, ui: &mut egui::Ui) {
         TabContent::Editor(e) => {
             let draw = |ui: &mut egui::Ui, e: &mut crate::tabs::EditorTab| {
                 e.problems.refresh(&e.doc);
+                let debug = debug.marks(&e.path);
                 let r = EditorView::new(&mut e.doc, &mut e.view)
                     .problems(&e.problems.marks)
                     .gutter_marks(&e.marks)
                     .annotations(&e.annotations)
+                    .debuggable(debug.debuggable)
+                    .breakpoints(&debug.breakpoints)
+                    .breakpoints_muted(debug.muted)
+                    .run_lines(&debug.run_lines)
+                    .execution_line(debug.execution_line)
+                    .line_hints(&debug.hints)
+                    .debug_paused(debug.paused)
                     .theme(editor_theme)
                     .font_size(font_size)
                     .read_only(e.read_only)
@@ -1225,7 +1247,21 @@ fn editor_area(s: &mut AppState, ui: &mut egui::Ui) {
             other @ (EditorAction::GitAnnotate | EditorAction::GitShowHistory | EditorAction::GitRollbackLines) => {
                 git::on_editor_action(s, active, &other)
             }
+            EditorAction::ToggleBreakpoint(p) => crate::debug::on_toggle_action(s, active, p),
+            EditorAction::RunToCursor(p) => crate::debug::stops::run_to_cursor(s, Some(p)),
+            EditorAction::EvaluateExpression(p) => crate::debug::watch::evaluate_here(s, Some(p)),
         }
+    }
+    if let Some((line, mods)) = r.line_number_clicked {
+        crate::debug::on_line_number(s, active, line, mods);
+    }
+    if let Some(line) = r.line_number_secondary {
+        let pos = ui.ctx().pointer_latest_pos().unwrap_or(rect.min);
+        crate::debug::breakpoint_ui::open_popup(s, active, line, pos);
+    }
+    if let Some(line) = r.run_clicked {
+        let pos = ui.ctx().pointer_latest_pos().unwrap_or(rect.min);
+        crate::debug::on_run_icon(s, active, line, pos);
     }
     if let Some(line) = r.gutter_clicked {
         git::on_gutter_click(s, active, line);

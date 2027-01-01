@@ -11,7 +11,7 @@ use egui::{RichText, Sense, TextEdit, Ui};
 use crate::theme;
 
 /// The groups in their order.
-pub const GROUPS: &[&str] = &["General", "Search", "Navigation", "Editing", "Tool Windows", "Tabs", "Project Tree", "Git", "Terminal"];
+pub const GROUPS: &[&str] = &["General", "Search", "Navigation", "Editing", "Run and Debug", "Tool Windows", "Tabs", "Project Tree", "Git", "Terminal"];
 
 /// (group, action, keys). Keys: modifiers first (⌃⌥⇧⌘), alternatives split by " or ", pairs
 /// by " / "; a word with a space ("click on ×") is drawn as text, not as a cap.
@@ -50,7 +50,22 @@ pub const ACTIONS: &[(&str, &str, &str)] = &[
     ("Editing", "Select All Occurrences", "⌃⌘G"),
     ("Editing", "Add Caret at Next Occurrence", "⌃G"),
     ("Editing", "Add Caret", "⌥ click"),
+    ("Run and Debug", "Debug", "⌃D"),
+    ("Run and Debug", "Run", "⌃R"),
+    ("Run and Debug", "Stop", "⌘F2"),
+    ("Run and Debug", "Resume Program", "⌥⌘R"),
+    ("Run and Debug", "Step Over", "F8"),
+    ("Run and Debug", "Step Into", "F7"),
+    ("Run and Debug", "Force Step Into", "⌥⇧F7"),
+    ("Run and Debug", "Step Out", "⇧F8"),
+    ("Run and Debug", "Run to Cursor", "⌥F9"),
+    ("Run and Debug", "Evaluate Expression", "⌥F8"),
+    ("Run and Debug", "Add Watch", "⇧⌘Enter in the Evaluate field"),
+    ("Run and Debug", "Toggle Breakpoint", "⌘F8 or click on a line number"),
+    ("Run and Debug", "Breakpoint Properties", "Right click on a line number"),
+    ("Run and Debug", "View Breakpoints", "⇧⌘F8"),
     ("Tool Windows", "Project", "⌘1"),
+    ("Tool Windows", "Debug", "⌘5"),
     ("Tool Windows", "Problems", "⌘6"),
     ("Tool Windows", "Git", "⌘9"),
     ("Tool Windows", "Commit", "⌘0"),
@@ -88,7 +103,11 @@ const OTHER_KEYS: &[Row] = &[
     ("Editing", "Delete Line", "⌃Y"),
     ("Editing", "Select All Occurrences", "⌃⌥⇧J"),
     ("Editing", "Add Caret at Next Occurrence", "⌥J"),
+    ("Run and Debug", "Debug", "⇧F9"),
+    ("Run and Debug", "Run", "⇧F10"),
+    ("Run and Debug", "Resume Program", "F9"),
     ("Tool Windows", "Project", "⌥1"),
+    ("Tool Windows", "Debug", "⌥5"),
     ("Tool Windows", "Problems", "⌥6"),
     ("Tool Windows", "Git", "⌥9"),
     ("Tool Windows", "Commit", "⌥0"),

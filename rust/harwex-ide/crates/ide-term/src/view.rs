@@ -467,6 +467,7 @@ impl<'a> TerminalView<'a> {
                                 bases.push(dir);
                             }
                             bases.push(term.cwd());
+                            bases.extend(term.link_dirs().iter().map(PathBuf::as_path));
                             let resolved = resolve(&hit.path, &bases);
                             term.view.link_cache = Some((hit.path.clone(), resolved.clone()));
                             resolved

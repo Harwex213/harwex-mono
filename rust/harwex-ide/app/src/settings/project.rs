@@ -95,20 +95,25 @@ fn prune(table: &mut dyn toml_edit::TableLike, path: &[String]) {
     }
 }
 
-/// Reads, edits and writes `<root>/.harwex/ide.toml`. Blocking: call it on a worker.
-pub fn write(root: &Path, edits: &[Edit]) -> Result<(), String> {
-    write_file(&root.join(CONFIG_PATH), CONFIG_PATH, edits)
+/// Reads, edits and writes `<root>/.harwex/ide.toml`. `then` changes the text after the edits.
+/// Blocking: call it on a worker.
+pub fn write(root: &Path, edits: &[Edit], then: impl FnOnce(String) -> Result<String, String>) -> Result<(), String> {
+    write_with(&root.join(CONFIG_PATH), CONFIG_PATH, edits, then)
 }
 
 /// Reads, edits and writes the TOML file `path` (`name` in messages); a missing file starts
 /// empty. Blocking: call it on a worker.
 pub fn write_file(path: &Path, name: &str, edits: &[Edit]) -> Result<(), String> {
+    write_with(path, name, edits, Ok)
+}
+
+fn write_with(path: &Path, name: &str, edits: &[Edit], then: impl FnOnce(String) -> Result<String, String>) -> Result<(), String> {
     let text = match std::fs::read_to_string(path) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => return Err(format!("{}: {e}", path.display())),
     };
-    let out = apply_to(name, &text, edits)?;
+    let out = then(apply_to(name, &text, edits)?)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
     }

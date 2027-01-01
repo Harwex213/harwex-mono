@@ -10,6 +10,7 @@ use tree_sitter::{InputEdit, Parser, Point, Tree};
 use crate::carets::Carets;
 use crate::highlight::{self, HighlightConfig, Span};
 use crate::language::Language;
+use crate::line_marks::{self, LineJournal};
 
 /// 0-based line, 0-based column in chars.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -240,6 +241,8 @@ pub struct Document {
     max_line_chars: usize,
     /// The last raw changes, each tagged with the version it produced.
     journal: VecDeque<(u64, TextChange)>,
+    /// The same edits in lines, for marks that stay with their line (`shift_lines`).
+    lines: LineJournal,
     batch: Option<Batch>,
     group: Option<Group>,
 }
@@ -324,6 +327,7 @@ impl Document {
             indent,
             max_line_chars: 0,
             journal: VecDeque::new(),
+            lines: LineJournal::default(),
             batch: None,
             group: None,
         };
@@ -849,16 +853,28 @@ impl Document {
     }
 
     fn replace_raw(&mut self, range: Range<usize>, text: &str) {
+        // Looked up once for both uses below: it is a visible part of a Backspace at 10k carets.
+        let joins = line_marks::has_break(&self.rope, &range);
+        let line_change = LineJournal::before(&self.rope, &range, joins, text);
+        let start = range.start;
+        self.replace_text(range, joins, text);
+        if let Some(b) = line_change {
+            // An open batch counts its version up only when it ends.
+            let version = self.version + u64::from(self.batch.is_some());
+            self.lines.after(b, &self.rope, start, text, version);
+        }
+    }
+
+    pub(crate) fn line_journal(&self) -> &LineJournal {
+        &self.lines
+    }
+
+    /// `joins`: the range holds a line break.
+    fn replace_text(&mut self, range: Range<usize>, joins: bool, text: &str) {
         if let Some(b) = &mut self.batch {
             b.any = true;
             b.lo_char = b.lo_char.min(range.start);
             b.tail_chars = b.tail_chars.min(self.rope.len_chars() - range.end);
-            // Removing a line break joins two lines, which can make a longer one.
-            let joins = match range.len() {
-                0 => false,
-                1 => matches!(self.rope.char(range.start), '\n' | '\r' | '\u{0B}' | '\u{0C}' | '\u{85}' | '\u{2028}' | '\u{2029}'),
-                _ => self.rope.char_to_line(range.start) != self.rope.char_to_line(range.end),
-            };
             if !range.is_empty() {
                 self.rope.remove(range.clone());
             }
@@ -870,6 +886,7 @@ impl Document {
                 let last = self.rope.char_to_line(range.start + text.chars().count());
                 self.grow_max_line(first, last);
             } else if !text.is_empty() || joins {
+                // Joined lines can make a longer one.
                 // Two lookups instead of a line slice; the count may include the line break,
                 // and a 1-char overestimate of the scroll range is harmless.
                 let line = self.rope.char_to_line(range.start);

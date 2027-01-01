@@ -1605,6 +1605,7 @@ dependencies = [
  "eframe",
  "egui",
  "egui_kittest",
+ "ide-dap",
  "ide-editor",
  "ide-git",
  "ide-lsp",
@@ -1788,11 +1789,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "ide-dap"
+version = "0.1.0"
+dependencies = [
+ "ide-lsp",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "ide-editor"
 version = "0.1.0"
 dependencies = [
  "eframe",
  "egui",
+ "egui_kittest",
  "regex",
  "ropey",
  "tree-sitter",

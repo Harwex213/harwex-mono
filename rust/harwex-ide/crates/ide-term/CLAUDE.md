@@ -18,6 +18,9 @@ Integrated terminals: a PTY (`portable-pty`) feeds an `alacritty_terminal` emula
 ## Contract
 
 - `Terminal::spawn(cwd, ctx)` runs `$SHELL -l` (fallback `/bin/zsh`; on Windows `pwsh.exe -NoLogo`, else `powershell.exe`, through ConPTY) with `TERM=xterm-256color`, `COLORTERM=truecolor` and `TERM_PROGRAM=harwex-ide`. `SpawnOptions` runs any command (the tests use `zsh -f`).
+- `Terminal::open_pty(options, ctx)` is a terminal without a child, for a debugged program (unix only; Windows returns `Unsupported`). It returns the tty path, and the debugger connects the program to it. The terminal keeps the tty open, so it stays alive between programs. `finish()` closes our handle: the terminal ends when the program has closed the tty too. `process_id()` is `None`, and `kill()` does not stop the program.
+- `printer()` writes text into the grid as if the program had printed it (build output). Use it before the program starts or after it ended: both share one emulator, so text in between lands at the program's cursor. `exit_code()` is `None` while the child runs and for `open_pty`.
+- `SpawnOptions::link_dirs` are more bases for relative links, tried after the working directory (a compiler prints paths from the workspace root).
 - `kill()` sends SIGHUP (Windows: terminates the shell) and is idempotent. Dropping a `Terminal` kills its shell and reaps it on a thread, so a closed tab leaves no zombie (portable-pty's kill falls back to SIGKILL after 200 ms and never waits).
 - `open_path` line and column are 1-based, as printed. `ide-editor` and the language crates are 0-based, so the app subtracts 1.
 - A path is a link on plain hover. A URL is a link only while Cmd is held (`modifiers.command`). An OSC 8 hyperlink (`cell.hyperlink()`) wins over URL text, and a URL wins over a path at the same cell. The exception is a `file://` URL whose path exists: it stays a path link and opens in the editor.
@@ -39,6 +42,9 @@ Unit tests spawn real PTYs with short scripts. App behaviour (Alt+F12, focus, Es
 
 ## Traps
 
+- The tty of `open_pty` is not the controlling terminal of the program. A resize changes the size that the program reads, but sends no SIGWINCH, and Ctrl+C reaches the program as no signal. The app sends the signal itself (`ide_dap::Session::interrupt`).
+- `open_pty` sets `IUTF8`. Without it Backspace erases one byte of a Cyrillic letter, because the program reads its lines through the tty's own editing.
+- The last close of a tty waits until its output is read. `finish()` closes on a thread.
 - macOS `head` line-buffers on a tty and writes 2 bytes per line. `yes | head -c N` measures `head`, not the terminal. Pipe through `cat` for a real throughput number.
 - A focused terminal must swallow Tab, the arrows and Esc, or egui moves focus instead.
 - Wide chars need their own galley, or they shift the row.

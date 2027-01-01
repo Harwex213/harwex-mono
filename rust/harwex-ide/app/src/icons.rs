@@ -4,7 +4,7 @@
 //! and cubic Béziers), so drawing an icon allocates nothing per frame. No textures, no SVG
 //! parsing, no glyphs that a font might lack.
 
-use egui::epaint::{CircleShape, CubicBezierShape, RectShape};
+use egui::epaint::{CircleShape, CubicBezierShape, EllipseShape, RectShape};
 use egui::{pos2, vec2, Color32, CornerRadius, Painter, Pos2, Rect, Shape, Stroke, StrokeKind};
 
 use crate::theme::T;
@@ -81,6 +81,22 @@ pub enum Icon {
     Document,
     /// File sync: two arrows in a circle.
     Sync,
+    /// Debug tool window: a bug.
+    Debug,
+    /// Run: a triangle.
+    Run,
+    /// Resume Program: a bar and a triangle.
+    Resume,
+    /// Pause Program: two bars.
+    Pause,
+    /// Step Over: an arrow around a dot.
+    StepOver,
+    /// Step Into: an arrow down to a dot.
+    StepInto,
+    /// Step Out: an arrow up from a dot.
+    StepOut,
+    /// Mute Breakpoints: a crossed-out dot.
+    Mute,
 }
 
 /// Paints `icon` centered in `rect` (any size; the grid scales to the shorter side).
@@ -95,10 +111,57 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
     let frame = |min: Pos2, max: Pos2, r: f32| {
         painter.add(RectShape::stroke(Rect::from_min_max(min, max), CornerRadius::same((r * s) as u8), stroke, StrokeKind::Middle));
     };
+    let triangle = |x: f32| {
+        line(p(x, 3.0), p(x + 8.0, 8.0));
+        line(p(x + 8.0, 8.0), p(x, 13.0));
+        line(p(x, 13.0), p(x, 3.0));
+    };
     let curve = |a: Pos2, b: Pos2, c: Pos2, d: Pos2| {
         painter.add(Shape::CubicBezier(CubicBezierShape::from_points_stroke([a, b, c, d], false, T.clear, stroke)));
     };
     match icon {
+        Icon::Debug => {
+            painter.add(Shape::Ellipse(EllipseShape::stroke(p(8.0, 9.5), vec2(3.5 * s, 4.5 * s), stroke)));
+            line(p(8.0, 7.5), p(8.0, 14.0));
+            curve(p(5.8, 5.6), p(5.8, 2.0), p(10.2, 2.0), p(10.2, 5.6));
+            for (x, side) in [(4.5, -1.0), (11.5, 1.0)] {
+                line(p(x, 9.5), p(x + 3.0 * side, 9.5));
+                line(p(x + 0.3 * -side, 7.0), p(x + 2.5 * side, 5.0));
+                line(p(x + 0.3 * -side, 12.0), p(x + 2.5 * side, 14.0));
+            }
+        }
+        Icon::Run => triangle(4.5),
+        Icon::Resume => {
+            line(p(3.0, 3.0), p(3.0, 13.0));
+            triangle(6.0);
+        }
+        Icon::Pause => {
+            for x in [5.0, 11.0] {
+                painter.add(RectShape::filled(Rect::from_min_max(p(x - 1.25, 3.0), p(x + 1.25, 13.0)), CornerRadius::ZERO, color));
+            }
+        }
+        Icon::StepOver => {
+            curve(p(2.0, 9.0), p(3.0, 2.5), p(11.5, 2.0), p(13.5, 8.5));
+            line(p(13.5, 8.5), p(14.3, 4.5));
+            line(p(13.5, 8.5), p(9.8, 7.0));
+            dot(p(8.0, 12.5), 1.7);
+        }
+        Icon::StepInto => {
+            line(p(8.0, 1.5), p(8.0, 9.0));
+            line(p(4.5, 5.5), p(8.0, 9.0));
+            line(p(11.5, 5.5), p(8.0, 9.0));
+            dot(p(8.0, 13.0), 1.7);
+        }
+        Icon::StepOut => {
+            line(p(8.0, 9.5), p(8.0, 2.0));
+            line(p(4.5, 5.5), p(8.0, 2.0));
+            line(p(11.5, 5.5), p(8.0, 2.0));
+            dot(p(8.0, 13.0), 1.7);
+        }
+        Icon::Mute => {
+            ring(p(8.0, 8.0), 4.5);
+            line(p(2.5, 13.5), p(13.5, 2.5));
+        }
         Icon::Project => {
             frame(p(1.5, 4.5), p(14.5, 13.5), 1.5);
             line(p(1.5, 4.5), p(1.5, 3.3));

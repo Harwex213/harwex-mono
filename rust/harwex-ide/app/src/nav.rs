@@ -82,6 +82,8 @@ pub struct HoverState {
     since: Option<Instant>,
     requested: bool,
     info: Option<HoverInfo>,
+    /// The value in the paused program, under its path.
+    value: Option<(String, crate::debug::values::Node)>,
     generation: u64,
 }
 
@@ -692,7 +694,8 @@ pub fn display_path(root: &Path, path: &Path) -> String {
 pub fn hover(state: &mut AppState, tab: TabId, hover: Option<Position>, layer: LayerId, problems: &[(ide_editor::ProblemSeverity, String, String)]) {
     let ctx = state.ctx.clone();
     // Problems under the pointer show at once; quick info joins below once it arrives.
-    let info_shown = state.ws.nav.hover.info.is_some() && state.ws.nav.hover.requested;
+    let h = &state.ws.nav.hover;
+    let info_shown = (h.info.is_some() || h.value.is_some()) && h.requested;
     if !problems.is_empty() && !info_shown {
         egui::show_tooltip_at_pointer(&ctx, layer, crate::workspace::wid("ts-quick-info"), |ui| {
             ui.set_max_width(640.0);
@@ -703,7 +706,10 @@ pub fn hover(state: &mut AppState, tab: TabId, hover: Option<Position>, layer: L
     let Some(e) = state.ws.tabs.editor_mut(tab) else { return };
     let modifiers = ctx.input(|i| i.modifiers);
     let lang = e.lang;
-    let word = hover.filter(|_| lang.is_some() && !off && !modifiers.command).and_then(|p| e.doc.word_at(p));
+    let paused = state.ws.debug.phase() == Some(crate::debug::session::Phase::Paused);
+    let debug_path = hover.filter(|_| paused && !modifiers.command).and_then(|p| state.ws.debug.inline.path_at(&e.path, p));
+    let served = lang.is_some() && !off;
+    let word = hover.filter(|_| (served || debug_path.is_some()) && !modifiers.command).and_then(|p| e.doc.word_at(p));
     let Some(word) = word else {
         state.ws.nav.hover = HoverState { generation: state.ws.nav.hover.generation, ..Default::default() };
         return;
@@ -725,9 +731,17 @@ pub fn hover(state: &mut AppState, tab: TabId, hover: Option<Position>, layer: L
         let generation = h.generation;
         let path = e.path.clone();
         let pos = word.start;
+        if let Some(name) = debug_path {
+            let shown = name.clone();
+            crate::debug::watch::hover(state, &name, move |state, value| {
+                if state.ws.nav.hover.generation == generation {
+                    state.ws.nav.hover.value = value.map(|v| (shown, v));
+                }
+            });
+        }
+        let Some(lang) = lang.filter(|_| served) else { return };
         flush_lsp(state, tab);
         let jobs = state.jobs.clone();
-        let Some(lang) = lang else { return };
         state.ws.langs.bridge(lang).run(move |server| {
             let info = server.hover(&path, pos.line, pos.column);
             jobs.post(move |state| {
@@ -738,13 +752,23 @@ pub fn hover(state: &mut AppState, tab: TabId, hover: Option<Position>, layer: L
         });
         return;
     }
-    if let Some(info) = &state.ws.nav.hover.info {
+    let h = &state.ws.nav.hover;
+    // A value of an older stop says nothing.
+    let value = h.value.as_ref().filter(|_| paused);
+    if h.info.is_some() || value.is_some() {
         egui::show_tooltip_at_pointer(&ctx, layer, crate::workspace::wid("ts-quick-info"), |ui| {
             ui.set_max_width(640.0);
             if !problems.is_empty() {
                 crate::diagnostics::problems::hover_ui(ui, problems);
                 ui.separator();
             }
+            if let Some((name, n)) = value {
+                crate::debug::variables::hover_ui(ui, name, n);
+                if h.info.is_some() {
+                    ui.separator();
+                }
+            }
+            let Some(info) = &h.info else { return };
             ui.label(RichText::new(&info.display).monospace().color(theme::T.text_bright));
             if !info.documentation.is_empty() {
                 ui.separator();

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use egui::epaint::Shape;
 use egui::{CentralPanel, Context, Event, FontData, FontDefinitions, FontFamily, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
 use ide_editor::wrap::{breaks, LineRows};
-use ide_editor::{Carets, Document, EditorState, EditorTheme, EditorView, Language, Position, ProblemMark, ProblemSeverity, Selection};
+use ide_editor::{Carets, Document, EditorState, EditorTheme, EditorView, GutterMark, Language, Position, ProblemMark, ProblemSeverity, Selection};
 
 const PARAGRAPH: &str = "Soft wrap breaks a long line of prose into visual rows at the width of the editor, \
 at word boundaries when it can, and keeps the line numbers on the first row of every logical line, \
@@ -30,8 +30,11 @@ struct Harness {
     modifiers: Modifiers,
     time: f64,
     problems: Vec<ProblemMark>,
-    /// The last gutter click and the hover position of the last frame.
+    marks: Vec<(usize, GutterMark)>,
+    /// The last click on a change bar and on a line number, and the hover position of the last
+    /// frame.
     gutter: Option<usize>,
+    number: Option<usize>,
     hover: Option<Position>,
 }
 
@@ -48,7 +51,7 @@ impl Harness {
         let mut state = EditorState::new();
         state.set_soft_wrap(true);
         state.request_focus();
-        let mut h = Harness { ctx, doc, state, width, events: Vec::new(), modifiers: Modifiers::NONE, time: 0.0, problems: Vec::new(), gutter: None, hover: None };
+        let mut h = Harness { ctx, doc, state, width, events: Vec::new(), modifiers: Modifiers::NONE, time: 0.0, problems: Vec::new(), marks: Vec::new(), gutter: None, number: None, hover: None };
         h.frame();
         h.frame();
         h
@@ -64,16 +67,17 @@ impl Harness {
         };
         // Far apart frames: clicks never chain.
         self.time += 1.0;
-        let (doc, state, problems) = (&mut self.doc, &mut self.state, &self.problems);
+        let (doc, state, problems, marks) = (&mut self.doc, &mut self.state, &self.problems, &self.marks);
         let mut resp = None;
         let out = self.ctx.run(input, |ctx| {
             CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
-                let r = EditorView::new(doc, state).problems(problems).show(ui);
-                resp = Some((r.gutter_clicked, r.hover));
+                let r = EditorView::new(doc, state).problems(problems).gutter_marks(marks).show(ui);
+                resp = Some((r.gutter_clicked, r.line_number_clicked, r.hover));
             });
         });
-        if let Some((gutter, hover)) = resp {
+        if let Some((gutter, number, hover)) = resp {
             self.gutter = gutter.or(self.gutter);
+            self.number = number.map(|n| n.0).or(self.number);
             self.hover = hover;
         }
         let mut shapes = Vec::new();
@@ -278,7 +282,11 @@ fn clicks_land_on_continuation_rows() {
     // The gutter reports the logical line of a continuation row.
     let cont = Pos2::new(g.mark_x + 2.0, h.center(2, s2).y);
     h.click(cont, Modifiers::NONE);
-    assert_eq!(h.gutter, Some(2));
+    assert_eq!((h.gutter, h.number), (None, Some(2)), "no change bar there");
+    h.number = None;
+    h.marks = vec![(2, GutterMark::Modified)];
+    h.click(cont, Modifiers::NONE);
+    assert_eq!((h.gutter, h.number), (Some(2), None));
     // Hover names the char under the pointer on a continuation row.
     h.events.push(Event::PointerMoved(h.center(2, s1 + 2)));
     h.frame();

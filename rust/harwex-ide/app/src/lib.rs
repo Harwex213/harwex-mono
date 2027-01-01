@@ -6,6 +6,7 @@ pub mod badge;
 pub mod breadcrumbs;
 pub mod chrome;
 pub mod clicks;
+pub mod debug;
 pub mod diagnostics;
 pub mod fileops;
 pub mod format;

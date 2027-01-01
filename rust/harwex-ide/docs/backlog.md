@@ -6,6 +6,13 @@ Run at most 2–3 agents that build at once: on 2026-10-05 seven parallel cargo 
 
 ## Ideas
 
+Debugger (Rust):
+- [idea] Dependencies are not scanned for types that LLDB mixes up (`ide_dap::type_clashes`): such a type can block a request until its 20 s timeout.
+- [idea] A local without a written type, or a struct field, shows a reference as `*T`. A log message shows a `u8` as a character (`'\x15'`).
+- [idea] Not built: attach, memory view, Smart Step Into, several sessions, Windows. Async programs, dynamic libraries and programs with many threads were never tried.
+- [idea] `lldb-dap` holds about 2 GB (RSS) on a debug build of this IDE.
+- [idea] A kill of the adapter in the middle of a launch once left a suspended program behind (seen once on a Mac that went to sleep; 75 later kills left none).
+
 Windows (`docs/windows.md`):
 - [idea] Windows: two title bars (the native one above ours). An undecorated window needs our own min/max/close buttons, `BeginResize` edges and the snap layouts.
 - [idea] Windows: `test-tools` needs `shasum`/`tar`/`curl` replacements; `clean-check` uses macOS `sandbox-exec`; nextest has no pinned Windows binary.

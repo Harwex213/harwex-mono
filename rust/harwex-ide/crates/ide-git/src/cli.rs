@@ -354,14 +354,15 @@ mod tests {
         let sizes: Vec<usize> = arg_chunks(&short, 500, String::len).iter().map(|c| c.len()).collect();
         assert_eq!(sizes, [500, 500, 200]);
 
-        // 500 paths of 200 chars are 100 kB: far over the Windows limit.
-        let long: Vec<String> = (0..500).map(|i| format!("{i:0>200}")).collect();
-        let chunks = arg_chunks(&long, 500, String::len);
+        // Twice the platform's budget, with a count limit that never applies: only the length splits.
+        let count = 2 * ARGS_BUDGET / 200;
+        let long: Vec<String> = (0..count).map(|i| format!("{i:0>200}")).collect();
+        let chunks = arg_chunks(&long, count, String::len);
         assert!(chunks.len() > 1);
         for c in &chunks {
             assert!(c.iter().map(|s| s.len() + 3).sum::<usize>() <= ARGS_BUDGET);
         }
-        assert_eq!(chunks.iter().map(|c| c.len()).sum::<usize>(), 500);
+        assert_eq!(chunks.iter().map(|c| c.len()).sum::<usize>(), count);
 
         assert!(arg_chunks::<String>(&[], 500, String::len).is_empty());
     }

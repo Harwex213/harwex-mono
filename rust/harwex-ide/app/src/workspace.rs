@@ -93,6 +93,8 @@ pub struct Workspace {
     pub unreal: crate::unreal::UnrealState,
     /// Completion in `package.json` (`lang/npm.rs`).
     pub npm: crate::lang::npm::NpmState,
+    /// Breakpoints, run icons and the running program (`debug/`).
+    pub debug: crate::debug::DebugState,
 }
 
 impl Workspace {
@@ -145,6 +147,7 @@ impl Workspace {
             visible,
             unreal: Default::default(),
             npm: Default::default(),
+            debug: Default::default(),
         }
     }
 
@@ -173,16 +176,18 @@ impl Workspace {
     }
 
     /// Process ids this workspace started and still runs: terminal shells, language servers,
-    /// linters. Their child trees belong to them too. Cheap; never waits on a server.
+    /// linters, a debugged program. Their child trees belong to them too. Cheap; never waits on a server.
     pub fn owned_pids(&self) -> Vec<u32> {
         let mut pids: Vec<u32> = self.terminals.shell_pids().collect();
         pids.extend(self.langs.pids());
+        pids.extend(self.debug.pids());
         pids
     }
 
-    /// True when no git refresh, index build, language request or debounce is pending.
+    /// True when no git refresh, index build, language request, debugger request or debounce is
+    /// pending.
     pub fn is_idle(&self) -> bool {
-        self.langs.queued() == 0 && !self.git.refresh.busy() && !self.index.busy() && !self.has_pending_debounce()
+        self.langs.queued() == 0 && !self.debug.is_busy() && !self.git.refresh.busy() && !self.index.busy() && !self.has_pending_debounce()
     }
 
     /// Work that waits for a quiet period before it starts: language server sync and gutter marks
@@ -199,9 +204,10 @@ impl Workspace {
         editors || custom || self.git_ui.has_pending_debounce(&self.tabs) || self.nav.hover.is_waiting() || self.terminals.save_pending() || self.find.has_pending_debounce() || self.find_window.is_pending()
     }
 
-    /// Stops what this workspace runs: terminal shells and language servers (on a worker, so
-    /// the UI thread does not wait). The file watcher stops when the workspace drops.
+    /// Stops what this workspace runs: the debugged program, terminal shells and language
+    /// servers (on a worker, so the UI thread does not wait). The file watcher stops when the workspace drops.
     pub(crate) fn shutdown(&mut self) {
+        self.debug.shutdown();
         self.terminals.kill_all();
         self.langs.shutdown_detached();
     }

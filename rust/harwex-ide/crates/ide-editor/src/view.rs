@@ -14,6 +14,7 @@ use egui::{
 };
 
 use crate::carets::{self, Carets};
+use crate::debug_marks::{self, BreakpointLook, DebugMarks, ExecutionLine, GutterColumns, GutterIcon, GutterIconKind, GutterZone};
 use crate::document::{Document, EditKind, Position, Selection};
 use crate::editing::{self, col_from_display, display_col};
 use crate::find::{FindState, MAX_MATCHES};
@@ -88,6 +89,10 @@ pub enum EditorAction {
     GitShowHistory,
     /// Context menu "Git > Rollback Lines" (only if lines changed).
     GitRollbackLines,
+    /// Context menu of a `debuggable` editor. The app owns the shortcuts.
+    ToggleBreakpoint(Position),
+    RunToCursor(Position),
+    EvaluateExpression(Position),
 }
 
 pub struct EditorResponse {
@@ -96,8 +101,15 @@ pub struct EditorResponse {
     pub action: Option<EditorAction>,
     /// The document position under the mouse, for hover info.
     pub hover: Option<Position>,
-    /// A click on the line number / change bar column, with the line it hit.
+    /// A click on a git change bar (or a few points beside it), with the line it hit. The line
+    /// above a deletion counts too: the mark sits between the two.
     pub gutter_clicked: Option<usize>,
+    /// A click on a line number, a breakpoint or the free gutter beside them.
+    pub line_number_clicked: Option<(usize, Modifiers)>,
+    /// A right click there.
+    pub line_number_secondary: Option<usize>,
+    /// A click on a run icon.
+    pub run_clicked: Option<usize>,
     /// A click on the annotation (blame) column, with the line it hit.
     pub annotation_clicked: Option<usize>,
     /// Caret position after this frame, for the status bar.
@@ -206,6 +218,8 @@ pub struct EditorState {
     folds: Vec<Fold>,
     /// The fold placeholder rows drawn last frame: fold index and screen rect.
     fold_rects: Vec<(usize, Rect)>,
+    /// The breakpoints and run icons drawn last frame.
+    gutter_icons: Vec<(GutterIcon, Rect)>,
 }
 
 /// Where an editor is scrolled, in text terms, so a reopened tab lands on the same text even at
@@ -340,6 +354,8 @@ pub struct EditorGeometry {
     pub line_h: f32,
     /// Width of the annotation (blame) column at the left of the gutter; 0 when hidden.
     pub annotation_w: f32,
+    /// Right end of the line numbers. The run column, when there is one, follows.
+    pub numbers_right: f32,
     /// Left edge of the change-mark bars.
     pub mark_x: f32,
     /// Pixels per point the rows were snapped with.
@@ -373,6 +389,11 @@ impl EditorGeometry {
     /// A point on the change-mark bar of `line`.
     pub fn mark_center(&self, line: usize) -> Pos2 {
         Pos2::new(self.mark_x + MARK_W / 2.0, self.row_center(line))
+    }
+
+    /// A point on the line number (or the breakpoint) of `line`.
+    pub fn number_center(&self, line: usize) -> Pos2 {
+        Pos2::new(self.numbers_right - self.char_w * 1.5, self.row_center(line))
     }
 
     /// A point inside the annotation column of `line`.
@@ -437,6 +458,7 @@ impl EditorState {
             occurrence_marks: (0, Vec::new()),
             folds: Vec::new(),
             fold_rects: Vec::new(),
+            gutter_icons: Vec::new(),
         }
     }
 
@@ -877,6 +899,12 @@ impl EditorState {
         &self.fold_rects
     }
 
+    /// The breakpoints and run icons drawn last frame with their screen rects, e.g. to open a
+    /// menu at one.
+    pub fn gutter_icons(&self) -> &[(GutterIcon, Rect)] {
+        &self.gutter_icons
+    }
+
     /// Screen y of the top and the bottom of the row that holds `line`, as drawn last frame
     /// (a folded line gives its fold's row). `None` before the first frame. Unwrapped layout.
     pub fn line_span(&self, line: usize) -> Option<(f32, f32)> {
@@ -907,6 +935,9 @@ pub struct EditorView<'a> {
     read_only: bool,
     bands: &'a [LineBand],
     name: Option<&'a str>,
+    debug: DebugMarks<'a>,
+    debuggable: bool,
+    debug_paused: bool,
 }
 
 const MARK_W: f32 = 5.0;
@@ -949,7 +980,7 @@ enum MenuCmd {
 
 impl<'a> EditorView<'a> {
     pub fn new(doc: &'a mut Document, state: &'a mut EditorState) -> Self {
-        EditorView { doc, state, marks: &[], annotations: &[], problems: &[], theme: None, font_size: 13.0, read_only: false, bands: &[], name: None }
+        EditorView { doc, state, marks: &[], annotations: &[], problems: &[], theme: None, font_size: 13.0, read_only: false, bands: &[], name: None, debug: DebugMarks::default(), debuggable: false, debug_paused: false }
     }
 
     /// Problems to underline and to mark on the scrollbar, sorted by `start`.
@@ -999,8 +1030,53 @@ impl<'a> EditorView<'a> {
         self
     }
 
+    /// Breakpoints, sorted by line, one per line. A dot takes the place of the line number.
+    pub fn breakpoints(mut self, breakpoints: &'a [(usize, BreakpointLook)]) -> Self {
+        self.debug.breakpoints = breakpoints;
+        self
+    }
+
+    /// Mute Breakpoints: all of them are drawn grey.
+    pub fn breakpoints_muted(mut self, muted: bool) -> Self {
+        self.debug.muted = muted;
+        self
+    }
+
+    /// The lines with a run icon, sorted. The icons have a column of their own, which is there
+    /// only while the slice has a line.
+    pub fn run_lines(mut self, lines: &'a [usize]) -> Self {
+        self.debug.run_lines = lines;
+        self
+    }
+
+    /// The line the program stands at. The app scrolls to it with `EditorState::reveal`.
+    pub fn execution_line(mut self, line: Option<ExecutionLine>) -> Self {
+        self.debug.execution = line;
+        self
+    }
+
+    /// Text after the end of lines (values of variables), sorted by line, one per line. It is
+    /// only painted: carets, clicks, copy and the scroll range do not know it.
+    pub fn line_hints(mut self, hints: &'a [(usize, String)]) -> Self {
+        self.debug.hints = hints;
+        self
+    }
+
+    /// Adds the debugger's items to the context menu, also in a read-only editor.
+    pub fn debuggable(mut self, debuggable: bool) -> Self {
+        self.debuggable = debuggable;
+        self
+    }
+
+    /// A debugged program is paused. "Run to Cursor" and "Evaluate Expression…" need one, so
+    /// they are disabled otherwise.
+    pub fn debug_paused(mut self, paused: bool) -> Self {
+        self.debug_paused = paused;
+        self
+    }
+
     pub fn show(self, ui: &mut Ui) -> EditorResponse {
-        let EditorView { doc, state, marks, annotations, problems, theme, font_size, read_only, bands, name: name_override } = self;
+        let EditorView { doc, state, marks, annotations, problems, theme, font_size, read_only, bands, name: name_override, debug, debuggable, debug_paused } = self;
         let default_theme;
         let theme = match theme {
             Some(t) => t,
@@ -1092,8 +1168,11 @@ impl<'a> EditorView<'a> {
         let ann_chars = annotations.iter().map(|a| a.chars().count()).max().unwrap_or(0).min(40);
         let ann_w = if ann_chars > 0 { (ann_chars as f32 + 2.0) * char_w } else { 0.0 };
         let numbers_w = (digits + 2.0) * char_w;
-        let gutter_w = ann_w + numbers_w + MARK_W + 6.0;
+        let run_w = debug_marks::run_column(&debug, font_size);
+        let gutter_w = ann_w + numbers_w + run_w + MARK_W + 6.0;
         let gutter_rect = Rect::from_min_size(rect.min, Vec2::new(gutter_w, rect.height()));
+        let numbers_right = gutter_rect.min.x + ann_w + numbers_w;
+        let columns = GutterColumns { numbers_left: gutter_rect.min.x + ann_w, numbers_right, mark_x: numbers_right + run_w + 1.0 };
         let text_rect = Rect::from_min_max(Pos2::new(rect.min.x + gutter_w, rect.min.y), rect.max);
 
         let resp = ui.interact(text_rect, id, Sense::click_and_drag());
@@ -1109,6 +1188,9 @@ impl<'a> EditorView<'a> {
         let mut out_action = None;
         let mut gutter_clicked = None;
         let mut annotation_clicked = None;
+        let mut line_number_clicked = None;
+        let mut line_number_secondary = None;
+        let mut run_clicked = None;
         let mut caret_moved = false;
 
         if std::mem::take(&mut state.pending_focus) {
@@ -1273,14 +1355,21 @@ impl<'a> EditorView<'a> {
                 state.preferred_cols.clear();
             }
         }
-        if gutter_resp.clicked() {
-            if let Some(p) = gutter_resp.interact_pointer_pos() {
-                if let Some(line) = layout.gutter_line(doc, p.y) {
-                    if p.x < gutter_rect.min.x + ann_w {
-                        annotation_clicked = Some(line);
-                    } else {
-                        gutter_clicked = Some(line);
-                    }
+        let gutter_secondary = gutter_resp.secondary_clicked();
+        if gutter_resp.clicked() || gutter_secondary {
+            if let Some((p, line)) = gutter_resp.interact_pointer_pos().and_then(|p| Some((p, layout.gutter_line(doc, p.y)?))) {
+                // A fold's row stands for many lines, so it has no number, bar or icon to hit.
+                let folded = !state.drawn_wrap && no_wrap.fold_at(p.y).is_some();
+                let has_bar = marks.iter().any(|&(l, m)| l == line || (m == GutterMark::Deleted && l == line + 1));
+                match columns.zone(p.x, has_bar, debug.runs(line)) {
+                    GutterZone::Annotation if !gutter_secondary => annotation_clicked = Some(line),
+                    GutterZone::Annotation => {}
+                    _ if folded => {}
+                    GutterZone::ChangeBar if !gutter_secondary => gutter_clicked = Some(line),
+                    GutterZone::ChangeBar => {}
+                    GutterZone::Number | GutterZone::Run if gutter_secondary => line_number_secondary = Some(line),
+                    GutterZone::Number => line_number_clicked = Some((line, modifiers)),
+                    GutterZone::Run => run_clicked = Some(line),
                 }
             }
         }
@@ -1426,6 +1515,12 @@ impl<'a> EditorView<'a> {
             item(ui, "Paste", "⌘V", !read_only, MenuCmd::Paste);
             ui.separator();
             item(ui, "Comment with Line Comment", "⌘/", has_comment && !read_only, MenuCmd::Comment);
+            if debuggable {
+                ui.separator();
+                item(ui, "Toggle Breakpoint", "⌘F8", true, MenuCmd::Action(EditorAction::ToggleBreakpoint(menu_pos)));
+                item(ui, "Run to Cursor", "⌥F9", debug_paused, MenuCmd::Action(EditorAction::RunToCursor(menu_pos)));
+                item(ui, "Evaluate Expression…", "⌥F8", debug_paused, MenuCmd::Action(EditorAction::EvaluateExpression(menu_pos)));
+            }
             ui.separator();
             ui.menu_button("Git", |ui| {
                 ui.set_min_width(200.0);
@@ -1712,6 +1807,7 @@ impl<'a> EditorView<'a> {
                     primary: primary_head,
                     occurrences,
                     occurrence_current: occurrence_current.clone(),
+                    debug,
                 }
                 .paint(ui, viewport, origin);
                 state.fold_rects.clear();
@@ -1851,6 +1947,10 @@ impl<'a> EditorView<'a> {
                     }
                 }
 
+                if let Some(fill) = debug.execution_fill(line, theme) {
+                    painter.rect_filled(Rect::from_min_max(Pos2::new(full_left, y), Pos2::new(full_right, y_end)), 0.0, fill);
+                }
+
                 // Under the selection and the find matches.
                 let mut i = occurrences.partition_point(|r| r.end <= ls);
                 while let Some(r) = occurrences.get(i) {
@@ -1916,6 +2016,10 @@ impl<'a> EditorView<'a> {
                 if let Some(g) = &galley {
                     painter.galley(Pos2::new(galley_x, y + text_y), g.clone(), theme.foreground);
                 }
+                debug.paint_hint(&painter, theme, line, y + text_y, (&font, char_w), || {
+                    // `width_cols` counts chars, not columns, unless the line is long.
+                    col_x(if line_chars > LONG_LINE / 4 { width_cols } else { display_col(&text, line_chars) })
+                });
 
                 for m in visible_problems.iter().filter(|m| m.start <= le && m.end >= ls && !(m.end == ls && m.start < ls)) {
                     let a = m.start.max(ls) - ls;
@@ -2123,8 +2227,11 @@ impl<'a> EditorView<'a> {
         let top = text_rect.top() - state.drawn_scroll.y;
         let first = ((state.drawn_scroll.y / line_h).floor().max(0.0) as usize).min(line_count);
         let last = (((state.drawn_scroll.y + view.y) / line_h).ceil() as usize + 1).min(line_count);
-        let numbers_right = gutter_rect.min.x + ann_w + numbers_w;
         let text_y = ((line_h - row_h) / 2.0).round();
+        let mark_x = columns.mark_x;
+        let gutter = GutterStyle { theme, font: &font, top, line_h, ppp, text_y, char_w, numbers_right, mark_x, rect: gutter_rect, debug };
+        let mut icons = std::mem::take(&mut state.gutter_icons);
+        icons.clear();
         if !wrap_on && !fold_map.is_empty() {
             let total_rows = fold_map.rows(line_count);
             let (first_row, last_row) = (first.min(total_rows), last.min(total_rows));
@@ -2136,9 +2243,7 @@ impl<'a> EditorView<'a> {
                 if fold.is_some() {
                     continue;
                 }
-                let y = row_top(top, line_h, ppp, row as isize);
-                let color = if caret_lines.contains(&line) { theme.line_number_current } else { theme.line_number };
-                painter.text(Pos2::new(numbers_right - char_w, y + text_y), Align2::RIGHT_TOP, (line + 1).to_string(), font.clone(), color);
+                gutter.number(&painter, line, row..row + 1, caret_lines.contains(&line), &mut icons);
             }
         } else if !wrap_on {
             // Lines with a caret, among the visible ones.
@@ -2152,14 +2257,7 @@ impl<'a> EditorView<'a> {
             for line in first..last {
                 let y = row_top(top, line_h, ppp, line as isize);
                 let current = caret_rows.get(line - first).copied().unwrap_or(false);
-                let color = if current { theme.line_number_current } else { theme.line_number };
-                painter.text(
-                    Pos2::new(numbers_right - char_w, y + text_y),
-                    Align2::RIGHT_TOP,
-                    (line + 1).to_string(),
-                    font.clone(),
-                    color,
-                );
+                gutter.number(&painter, line, line..line + 1, current, &mut icons);
                 if let Some(a) = annotations.get(line) {
                     if !a.is_empty() {
                         let a: String = a.chars().take(40).collect();
@@ -2168,7 +2266,6 @@ impl<'a> EditorView<'a> {
                 }
             }
         }
-        let mark_x = numbers_right + 1.0;
         state.geometry = Some(EditorGeometry {
             text_rect,
             gutter_rect,
@@ -2176,13 +2273,13 @@ impl<'a> EditorView<'a> {
             char_w,
             line_h,
             annotation_w: ann_w,
+            numbers_right,
             mark_x,
             ppp,
         });
         if wrap_on {
-            let gutter = GutterStyle { theme, font: &font, top, line_h, ppp, text_y, char_w, numbers_right, mark_x, left: gutter_rect.min.x };
             let carets = (&state.carets, inner);
-            wrap_gutter(&painter, &gutter, doc, &wrap_map.borrow(), carets, (state.drawn_scroll.y, view.y), annotations, marks);
+            wrap_gutter(&painter, &gutter, doc, &wrap_map.borrow(), carets, (state.drawn_scroll.y, view.y), annotations, marks, &mut icons);
         } else {
             for &(line, mark) in marks {
                 if fold_map.fold_of_line(line).is_some() {
@@ -2214,6 +2311,20 @@ impl<'a> EditorView<'a> {
                 }
             }
         }
+
+        // Names for the icons. They sense only the hover, so a click still reaches the gutter.
+        for (icon, r) in &icons {
+            let (key, label, value) = match icon.kind {
+                GutterIconKind::Breakpoint(look) => ("breakpoint", format!("Breakpoint line {}", icon.line + 1), Some(look.state())),
+                GutterIconKind::Run => ("run", format!("Run line {}", icon.line + 1), None),
+            };
+            ui.interact(r.intersect(gutter_rect), id.with((key, icon.line)), Sense::hover()).widget_info(|| {
+                let mut info = egui::WidgetInfo::labeled(egui::WidgetType::Other, true, &label);
+                info.current_text_value = value.map(str::to_string);
+                info
+            });
+        }
+        state.gutter_icons = icons;
 
         let hover = if resp.hovered() && wrap_on {
             // The rows this frame drew, at the offset it drew them with.
@@ -2266,6 +2377,9 @@ impl<'a> EditorView<'a> {
             action: out_action,
             hover,
             gutter_clicked,
+            line_number_clicked,
+            line_number_secondary,
+            run_clicked,
             annotation_clicked,
             cursor: caret_pos,
             has_focus,
@@ -2287,7 +2401,37 @@ struct GutterStyle<'a> {
     char_w: f32,
     numbers_right: f32,
     mark_x: f32,
-    left: f32,
+    rect: Rect,
+    debug: DebugMarks<'a>,
+}
+
+impl GutterStyle<'_> {
+    /// The number of `line`, or its breakpoint, and its run icon on the first of the line's
+    /// visual `rows`. The execution line's background spans all of them.
+    fn number(&self, painter: &egui::Painter, line: usize, rows: Range<usize>, current: bool, icons: &mut Vec<(GutterIcon, Rect)>) {
+        let g = self;
+        let y_of = |row: usize| row_top(g.top, g.line_h, g.ppp, row as isize);
+        let y = y_of(rows.start);
+        let execution = g.debug.execution_fill(line, g.theme);
+        if let Some(fill) = execution {
+            // Over the separator too, so the band has no gap before the text.
+            let r = Rect::from_min_max(Pos2::new(g.rect.left(), y), Pos2::new(g.rect.right(), y_of(rows.end)));
+            painter.rect_filled(r, 0.0, fill);
+        }
+        let right = g.numbers_right - g.char_w;
+        let row_y = y..y_of(rows.start + 1);
+        if let Some(look) = g.debug.breakpoint(line) {
+            let r = debug_marks::paint_breakpoint(painter, g.theme, look, g.debug.muted, right, row_y.clone(), g.font.size);
+            icons.push((GutterIcon { line, kind: GutterIconKind::Breakpoint(look) }, r));
+        } else {
+            let color = if current || execution.is_some() { g.theme.line_number_current } else { g.theme.line_number };
+            painter.text(Pos2::new(right, y + g.text_y), Align2::RIGHT_TOP, (line + 1).to_string(), g.font.clone(), color);
+        }
+        if g.debug.runs(line) {
+            let r = debug_marks::paint_run(painter, g.theme, g.numbers_right..g.mark_x - 1.0, row_y, g.font.size);
+            icons.push((GutterIcon { line, kind: GutterIconKind::Run }, r));
+        }
+    }
 }
 
 /// The gutter of the soft-wrap strategy: a line number, annotation and caret highlight on the
@@ -2302,6 +2446,7 @@ fn wrap_gutter(
     (scroll_y, view_h): (f32, f32),
     annotations: &[String],
     marks: &[(usize, GutterMark)],
+    icons: &mut Vec<(GutterIcon, Rect)>,
 ) {
     let theme = g.theme;
     let line_count = doc.line_count().min(map.line_count());
@@ -2324,12 +2469,12 @@ fn wrap_gutter(
     }
     let y_of = |row: usize| row_top(g.top, g.line_h, g.ppp, row as isize);
     for line in first..last {
-        let y = y_of(map.row_of_line(line));
-        let color = if caret_lines[line - first] { theme.line_number_current } else { theme.line_number };
-        painter.text(Pos2::new(g.numbers_right - g.char_w, y + g.text_y), Align2::RIGHT_TOP, (line + 1).to_string(), g.font.clone(), color);
+        let row = map.row_of_line(line);
+        let y = y_of(row);
+        g.number(painter, line, row..row + map.rows(line), caret_lines[line - first], icons);
         if let Some(a) = annotations.get(line).filter(|a| !a.is_empty()) {
             let a: String = a.chars().take(40).collect();
-            painter.text(Pos2::new(g.left + g.char_w * 0.5, y + g.text_y), Align2::LEFT_TOP, a, g.font.clone(), theme.annotation);
+            painter.text(Pos2::new(g.rect.left() + g.char_w * 0.5, y + g.text_y), Align2::LEFT_TOP, a, g.font.clone(), theme.annotation);
         }
     }
     for &(line, mark) in marks {
@@ -2417,11 +2562,12 @@ struct WrapPaint<'a> {
     occurrences: &'a [Range<usize>],
     /// The identifier's own range, never painted.
     occurrence_current: Option<Range<usize>>,
+    debug: DebugMarks<'a>,
 }
 
 impl WrapPaint<'_> {
     fn paint(self, ui: &mut Ui, viewport: Rect, origin: Pos2) -> Option<Rect> {
-        let WrapPaint { doc, map, highlight, galleys, frame, carets, lean, inner, find_matches, find_in_selection, find_current, problems, hover_word, style, drawn, primary, occurrences, occurrence_current } = self;
+        let WrapPaint { doc, map, highlight, galleys, frame, carets, lean, inner, find_matches, find_in_selection, find_current, problems, hover_word, style, drawn, primary, occurrences, occurrence_current, debug } = self;
         let mut caret = None;
         let RowStyle { theme, font, font_size, theme_fp, line_h, row_h, char_w, ppp, has_focus } = style;
         let line_count = doc.line_count();
@@ -2531,6 +2677,9 @@ impl WrapPaint<'_> {
                 if here.iter().any(|s| s.is_empty() && caret_in(s.head)) {
                     painter.rect_filled(Rect::from_min_max(Pos2::new(full_left, y), Pos2::new(full_right, y_end)), 0.0, theme.current_line);
                 }
+                if let Some(fill) = debug.execution_fill(line, theme) {
+                    painter.rect_filled(Rect::from_min_max(Pos2::new(full_left, y), Pos2::new(full_right, y_end)), 0.0, fill);
+                }
 
                 // Under the selection and the find matches.
                 let mut i = occurrences.partition_point(|r| r.end <= rs);
@@ -2593,6 +2742,9 @@ impl WrapPaint<'_> {
 
                 if let Some(g) = &galley {
                     painter.galley(Pos2::new(galley_x, y + text_y), g.clone(), theme.foreground);
+                }
+                if last {
+                    debug.paint_hint(&painter, theme, line, y + text_y, (font, char_w), || x_of(re));
                 }
 
                 let uy = y + text_y + row_h + 1.0;

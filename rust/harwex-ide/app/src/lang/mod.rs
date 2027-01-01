@@ -155,9 +155,28 @@ pub struct HoverInfo {
     pub tags: Vec<(String, String)>,
 }
 
+/// A program or a test the server found in a file, with the cargo command that runs it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Runnable {
+    /// The server's text: "run app", "test tests::adds", "test-mod tests".
+    pub label: String,
+    /// The line of its name, 0-based: `fn main`, `mod tests`.
+    pub line: usize,
+    /// The last line of the item.
+    pub end_line: usize,
+    /// `["run", "--package", "app", "--bin", "app"]`.
+    pub cargo_args: Vec<String>,
+    /// Arguments of the program itself: the filter of a test.
+    pub executable_args: Vec<String>,
+    /// The package folder, where cargo runs tests.
+    pub cwd: PathBuf,
+    pub workspace_root: PathBuf,
+    pub env: Vec<(String, String)>,
+}
+
 /// A language's servers as the app sees them. All calls may block (they talk to processes);
-/// the registry calls them on worker threads only. `status` is the exception: it is called
-/// on the UI thread and must only read cached state.
+/// the registry calls them on worker threads only. `status` and `ready` are the
+/// exceptions: they are called on the UI thread and must only read cached state.
 pub trait LanguageServer: Send + Sync + 'static {
     fn open(&self, path: &Path, text: &str);
     fn change(&self, path: &Path, text: &str);
@@ -207,6 +226,15 @@ pub trait LanguageServer: Send + Sync + 'static {
     fn files_deleted(&self, _path: &Path) {}
     /// Status bar text for an open file ("TS 7.0.2 native", "rust-analyzer: indexing…").
     fn status(&self, path: &Path) -> Option<String>;
+    /// True when the server of an open file has loaded its project, so `runnables` answers at
+    /// once. Called on the UI thread like `status`.
+    fn ready(&self, _path: &Path) -> bool {
+        false
+    }
+    /// The programs and tests in an open file, in file order.
+    fn runnables(&self, _path: &Path) -> Result<Vec<Runnable>, String> {
+        Ok(Vec::new())
+    }
     /// Stops every server that has been idle for `idle` and has no editor file open.
     /// Returns a name per stopped server, for the log.
     fn stop_idle(&self, idle: Duration) -> Vec<String>;
@@ -592,7 +620,11 @@ impl Languages {
         self.bridges[&lang].server.status(path)
     }
 
-    /// Stops every server now. Called on exit, on the UI thread, because nothing waits then.
+    /// `LanguageServer::ready`, false while the servers are off.
+    pub fn ready(&self, lang: LangId, path: &Path) -> bool {
+        !self.is_off() && self.bridges[&lang].server.ready(path)
+    }
+
     /// Server and linter processes running now (`Workspace::owned_pids`).
     pub fn pids(&self) -> Vec<u32> {
         let mut pids: Vec<u32> = self.bridges.values().flat_map(|b| b.server.pids()).collect();
@@ -615,6 +647,7 @@ impl Languages {
         });
     }
 
+    /// Stops every server now. Called on exit, on the UI thread, because nothing waits then.
     pub fn shutdown(&self) {
         for b in self.bridges.values() {
             b.server.shutdown();

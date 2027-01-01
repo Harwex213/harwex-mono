@@ -6,6 +6,7 @@
 //! - `cargo xtask test [args]` (`cargo test-all`): the full suite, one full run at a time.
 //! - `cargo xtask nextest [args]`: run the tests with the pinned cargo-nextest.
 //! - `cargo xtask clean-check`: run the tests the way a fresh machine would.
+//! - `cargo xtask debug-smoke`: the debugger with the real `lldb-dap`, per installed toolchain.
 //!
 //! Only std is used, so the task builds fast. Only `test-tools` uses the network, through the
 //! system `curl`.
@@ -17,6 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 mod clean_check;
+mod debug_smoke;
 mod full_test;
 mod test_tools;
 mod tools;
@@ -35,6 +37,7 @@ usage: cargo xtask <install|uninstall> [options]
                                             -p/--test/filters run suite-only without the lock
        cargo xtask nextest [--no-wait] [args]  cargo nextest run [args] with the pinned nextest (time limits)
        cargo xtask clean-check [--no-wait] [--dir <d>]  run test-tools + the workspace tests on a clean copy
+       cargo xtask debug-smoke              the debugger with Xcode's lldb-dap, once per installed release toolchain
 
 options:
   --prefix <dir>  install root (default: ~/opt/harwex-ide, on Windows
@@ -76,6 +79,7 @@ fn run() -> Result<(), String> {
             return full_test::run(&root, &target_dir(&root), args.collect());
         }
         "nextest" => return nextest(args.collect()),
+        "debug-smoke" => return debug_smoke::run(&workspace_root()),
         "clean-check" => {
             let (wait, args) = full_test::split_flags(args.collect());
             let dir = match args.as_slice() {

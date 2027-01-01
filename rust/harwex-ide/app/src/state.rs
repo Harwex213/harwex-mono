@@ -137,6 +137,8 @@ pub struct AppState {
     pub terminal_store: Option<crate::terminal_store::TerminalStore>,
     /// Find in Files history (queries, masks, directories) per canonical root; app storage.
     pub find_history: HashMap<PathBuf, crate::find::FindHistory>,
+    /// Breakpoints per canonical root; app storage (`debug::breakpoints`).
+    pub saved_breakpoints: crate::debug::breakpoints::Saved,
     /// Repositories where the user refused git's file watcher (`git::watch`).
     pub git_watch_declined: std::collections::BTreeSet<PathBuf>,
     /// Global settings, autosave and sync (`settings.rs`).
@@ -177,6 +179,7 @@ impl AppState {
             confirm_close_ws: None,
             projects: Default::default(),
             terminal_store: None,
+            saved_breakpoints: HashMap::new(),
             find_history: HashMap::new(),
             git_watch_declined: Default::default(),
             settings: Default::default(),
@@ -424,6 +427,7 @@ impl AppState {
         };
         self.order.retain(|&w| w != id);
         self.remember(&closed);
+        crate::debug::breakpoints::remember_closed(&mut self.saved_breakpoints, &closed);
         crate::terminal::save_closed(self, &closed);
         closed.shutdown();
     }
@@ -432,6 +436,7 @@ impl AppState {
     /// app exit.
     pub fn shutdown_all(&mut self) {
         for w in std::iter::once(&mut self.ws).chain(self.others.iter_mut()) {
+            w.debug.shutdown();
             w.terminals.kill_all();
             w.langs.shutdown();
         }
@@ -453,6 +458,7 @@ impl AppState {
             self.with_ws(id, |s| {
                 s.run_commands();
                 crate::nav::sync_lsp_debounced(s);
+                crate::debug::tick(s);
                 crate::diagnostics::schedule(s);
                 s.schedule_gutter();
                 crate::terminal::tick(s);
@@ -545,6 +551,7 @@ impl AppState {
         self.ws.git_ui = GitUi::default();
         self.ws.git_ui.window.favorites = favorites;
         self.ws.tree_ops = Default::default();
+        self.ws.debug.reset(crate::debug::breakpoints::restore(&self.saved_breakpoints, &root));
         crate::tree::load_dir(self, root.clone());
         crate::search::rebuild_index(self);
         self.refresh_git();

@@ -22,7 +22,7 @@ use ide_lsp::{default_capabilities, ClientConfig, LspClient};
 use serde_json::{json, Value};
 
 use super::config::{IdeConfig, RustConfig};
-use super::{is_library_path, lock, HoverInfo, LangId, LanguageServer, Location, Reference, RenameEdits};
+use super::{is_library_path, lock, HoverInfo, LangId, LanguageServer, Location, Reference, RenameEdits, Runnable};
 use crate::nav::NavKind;
 
 /// How long a request may take in total, retries while loading included. The first request
@@ -222,6 +222,38 @@ fn merge(base: &mut Value, extra: &Value) {
         }
         (b, e) => *b = e.clone(),
     }
+}
+
+/// The answer to `experimental/runnables`. Entries without a location are commands for the whole
+/// package (`cargo check`), and a doc test has no executable to start.
+fn parse_runnables(answer: &Value) -> Vec<Runnable> {
+    let strings = |v: &Value| v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect::<Vec<_>>();
+    let mut out: Vec<Runnable> = answer
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["kind"] == "cargo" && r["location"].is_object())
+        .filter_map(|r| {
+            let (args, location) = (&r["args"], &r["location"]);
+            let cargo_args = strings(&args["cargoArgs"]);
+            if cargo_args.iter().any(|a| a == "--doc") {
+                return None;
+            }
+            let root = PathBuf::from(args["workspaceRoot"].as_str()?);
+            Some(Runnable {
+                label: r["label"].as_str()?.to_string(),
+                line: location["targetSelectionRange"]["start"]["line"].as_u64()? as usize,
+                end_line: location["targetRange"]["end"]["line"].as_u64()? as usize,
+                cargo_args,
+                executable_args: strings(&args["executableArgs"]),
+                cwd: args["cwd"].as_str().map_or_else(|| root.clone(), PathBuf::from),
+                workspace_root: root,
+                env: args["environment"].as_object().into_iter().flatten().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect(),
+            })
+        })
+        .collect();
+    out.sort_by_key(|r| r.line);
+    out
 }
 
 #[derive(Default)]
@@ -573,6 +605,19 @@ impl LanguageServer for RustService {
         }
     }
 
+    fn ready(&self, path: &Path) -> bool {
+        let root = lock(&self.files).get(path).cloned();
+        let Some(server) = root.and_then(|r| lock(&self.servers).get(&r).cloned()) else { return false };
+        let status = lock(&server.status.0);
+        // Not `!loading()`: without a status yet, the workspace is still being read.
+        status.got_status && status.quiescent
+    }
+
+    fn runnables(&self, path: &Path) -> Result<Vec<Runnable>, String> {
+        let params = json!({"textDocument": {"uri": ide_lsp::path_to_uri(path)}});
+        self.retry(path, Vec::is_empty, |c, t| c.request("experimental/runnables", params.clone(), t).map(|v| parse_runnables(&v)))
+    }
+
     fn stop_idle(&self, idle: Duration) -> Vec<String> {
         let servers: Vec<Arc<RaServer>> = lock(&self.servers).values().cloned().collect();
         let mut stopped = Vec::new();
@@ -653,6 +698,24 @@ mod tests {
     fn write(path: &Path, text: &str) {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
+    }
+
+    #[test]
+    fn runnables_keep_programs_and_tests_with_a_place() {
+        let at = |line: u64, end: u64| json!({"targetRange": {"start": {"line": line.saturating_sub(1), "character": 0}, "end": {"line": end, "character": 1}}, "targetSelectionRange": {"start": {"line": line, "character": 3}}});
+        let args = |cargo: Value, exe: Value| json!({"cargoArgs": cargo, "executableArgs": exe, "cwd": "/w/app", "workspaceRoot": "/w", "environment": {"A": "1"}});
+        let answer = json!([
+            {"label": "test t::adds", "kind": "cargo", "location": at(9, 12), "args": args(json!(["test", "--package", "app", "--lib"]), json!(["t::adds", "--exact"]))},
+            {"label": "run app", "kind": "cargo", "location": at(2, 5), "args": args(json!(["run", "--package", "app", "--bin", "app"]), json!([]))},
+            {"label": "doctest add", "kind": "cargo", "location": at(0, 1), "args": args(json!(["test", "--doc"]), json!([]))},
+            {"label": "cargo check", "kind": "cargo", "args": args(json!(["check"]), json!([]))},
+            {"label": "sh", "kind": "shell", "location": at(1, 1), "args": {"cwd": "/w"}},
+        ]);
+        let found = parse_runnables(&answer);
+        assert_eq!(found.iter().map(|r| (r.label.as_str(), r.line, r.end_line)).collect::<Vec<_>>(), [("run app", 2, 5), ("test t::adds", 9, 12)]);
+        assert_eq!((found[1].cwd.as_path(), found[1].workspace_root.as_path()), (Path::new("/w/app"), Path::new("/w")));
+        assert_eq!((&found[1].executable_args[..], &found[1].env[..]), (&["t::adds".to_string(), "--exact".into()][..], &[("A".to_string(), "1".to_string())][..]));
+        assert!(parse_runnables(&Value::Null).is_empty());
     }
 
     #[test]

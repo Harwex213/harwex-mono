@@ -58,6 +58,17 @@
 //! [memory]
 //! interval_secs = 15                  # how often the status bar's memory indicator samples
 //!
+//! [debug]                             # the debugger (docs/app-internals.md)
+//! adapter = "/path/to/lldb-dap"       # default: `xcrun -f lldb-dap`, PATH
+//!
+//! [[debug.config]]                    # a run the debug window offers, next to `main`s and tests
+//! name = "server on 8080"
+//! bin = "server"
+//! package = "app"                     # needed when two packages have a binary of that name
+//! args = ["--port", "8080"]
+//! env = { RUST_LOG = "debug" }
+//! features = ["dev"]
+//!
 //! [project]
 //! excluded = ["dist", "build/out"]    # hidden from Search Everywhere and Find in Files
 //! ```
@@ -213,6 +224,26 @@ impl OxfmtConfig {
     }
 }
 
+/// `[debug]`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DebugSettings {
+    /// `lldb-dap`. `None` looks for it (`ide_dap::find_adapter`).
+    pub adapter: Option<PathBuf>,
+    pub configs: Vec<DebugConfig>,
+}
+
+/// `[[debug.config]]`: a binary with arguments and an environment.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DebugConfig {
+    pub name: String,
+    pub package: Option<String>,
+    pub bin: String,
+    pub args: Vec<String>,
+    /// Sorted by name.
+    pub env: Vec<(String, String)>,
+    pub features: Vec<String>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct IdeConfig {
     /// Languages whose servers may start. `None` means all.
@@ -229,6 +260,7 @@ pub struct IdeConfig {
     pub diagnostics: DiagnosticsConfig,
     /// `[format.oxfmt]`.
     pub oxfmt: OxfmtConfig,
+    pub debug: DebugSettings,
     /// How often the memory indicator samples. At least one second.
     pub memory_interval: Duration,
     /// `[project] excluded`: folders relative to the root, `/`-separated, no trailing slash.
@@ -256,6 +288,7 @@ impl Default for IdeConfig {
             csharp_idle_timeout: None,
             diagnostics: DiagnosticsConfig::default(),
             oxfmt: OxfmtConfig::default(),
+            debug: DebugSettings::default(),
             memory_interval: crate::memory::DEFAULT_INTERVAL,
             excluded: Vec::new(),
             warnings: Vec::new(),
@@ -333,6 +366,7 @@ impl IdeConfig {
                 }
                 "diagnostics" => parse_diagnostics(value, &mut config),
                 "format" => parse_format(value, &mut config),
+                "debug" => parse_debug(value, &mut config),
                 "memory" => {
                     for (k, v) in value.as_table().into_iter().flatten() {
                         match k.as_str() {
@@ -435,6 +469,60 @@ fn parse_rust(value: &toml::Value, config: &mut IdeConfig) {
             other => config.warnings.push(format!("{CONFIG_PATH}: unknown key rust.{other}")),
         }
     }
+}
+
+fn parse_debug(value: &toml::Value, config: &mut IdeConfig) {
+    let Some(table) = value.as_table() else {
+        config.warnings.push(format!("{CONFIG_PATH}: [debug] must be a table"));
+        return;
+    };
+    for (k, v) in table {
+        match (k.as_str(), v) {
+            ("adapter", toml::Value::String(s)) => config.debug.adapter = Some(expand_home(s)),
+            ("adapter", _) => config.warnings.push(format!("{CONFIG_PATH}: debug.adapter must be a path")),
+            ("config", toml::Value::Array(items)) => {
+                for item in items {
+                    match parse_debug_config(item) {
+                        Ok(c) => config.debug.configs.push(c),
+                        Err(why) => config.warnings.push(format!("{CONFIG_PATH}: [[debug.config]] {why}")),
+                    }
+                }
+            }
+            ("config", _) => config.warnings.push(format!("{CONFIG_PATH}: debug configurations are written as [[debug.config]]")),
+            (other, _) => config.warnings.push(format!("{CONFIG_PATH}: unknown key debug.{other}")),
+        }
+    }
+}
+
+/// One `[[debug.config]]`. A broken one is left out as a whole: half a command line would start
+/// the program with something the user did not write.
+pub fn parse_debug_config(value: &toml::Value) -> Result<DebugConfig, String> {
+    let table = value.as_table().ok_or("must be a table")?;
+    let mut out = DebugConfig::default();
+    for (k, v) in table {
+        let text = || v.as_str().map(str::to_string).ok_or(format!("{k} must be a string"));
+        let list = || v.as_array().and_then(|a| a.iter().map(|x| x.as_str().map(str::to_string)).collect::<Option<Vec<_>>>()).ok_or(format!("{k} must be a list of strings"));
+        match k.as_str() {
+            "name" => out.name = text()?,
+            "package" => out.package = Some(text()?),
+            "bin" => out.bin = text()?,
+            "args" => out.args = list()?,
+            "features" => out.features = list()?,
+            "env" => {
+                let vars = v.as_table().and_then(|t| t.iter().map(|(n, x)| x.as_str().map(|x| (n.clone(), x.to_string()))).collect::<Option<Vec<_>>>());
+                out.env = vars.ok_or("env must be a table of strings")?;
+                out.env.sort();
+            }
+            other => return Err(format!("has an unknown key {other}")),
+        }
+    }
+    if out.bin.is_empty() {
+        return Err("needs a bin".into());
+    }
+    if out.name.is_empty() {
+        out.name = out.bin.clone();
+    }
+    Ok(out)
 }
 
 fn parse_csharp(value: &toml::Value, config: &mut IdeConfig) {
@@ -673,6 +761,28 @@ mod tests {
         assert_eq!(c.rust.server.as_deref(), Some(Path::new("/opt/ra")));
         assert!(c.rust.check_on_save && !c.rust.build_scripts && c.rust.proc_macros);
         assert_eq!(c.rust.init, Some(serde_json::json!({"cargo": {"features": "all"}})));
+    }
+
+    #[test]
+    fn debug_section() {
+        assert_eq!(IdeConfig::default().debug, DebugSettings::default());
+        let c = IdeConfig::parse(
+            "[debug]\nadapter = \"/opt/lldb-dap\"\n[[debug.config]]\nname = \"server on 8080\"\npackage = \"app\"\nbin = \"server\"\nargs = [\"--port\", \"8080\"]\nenv = { RUST_LOG = \"debug\", A = \"1\" }\nfeatures = [\"dev\"]\n[[debug.config]]\nbin = \"tool\"\n",
+        );
+        assert!(c.warnings.is_empty(), "{:?}", c.warnings);
+        assert_eq!(c.debug.adapter.as_deref(), Some(Path::new("/opt/lldb-dap")));
+        let server = DebugConfig {
+            name: "server on 8080".into(),
+            package: Some("app".into()),
+            bin: "server".into(),
+            args: vec!["--port".into(), "8080".into()],
+            env: vec![("A".into(), "1".into()), ("RUST_LOG".into(), "debug".into())],
+            features: vec!["dev".into()],
+        };
+        assert_eq!(c.debug.configs, [server, DebugConfig { name: "tool".into(), bin: "tool".into(), ..Default::default() }]);
+        let bad = IdeConfig::parse("[debug]\nadapter = 1\nport = 2\n[[debug.config]]\nname = \"x\"\n[[debug.config]]\nbin = \"a\"\nargs = \"-v\"\n");
+        assert_eq!(bad.warnings.len(), 4, "{:?}", bad.warnings);
+        assert!(bad.debug.configs.is_empty());
     }
 
     #[test]

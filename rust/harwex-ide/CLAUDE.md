@@ -25,9 +25,10 @@ Open work is in `docs/backlog.md`, one line per task.
 - `crates/ide-git`: git logic. No UI.
 - `crates/ide-ts`: the TypeScript server client. No UI. It uses `ide-lsp`.
 - `crates/ide-lsp`: the generic LSP client. No UI and no language knowledge.
-- `xtask`: `cargo install-ide` / `cargo uninstall-ide`, `cargo xtask test-tools` (pinned test tools), `cargo xtask test` (the full suite, one run at a time), `cargo xtask nextest` (tests with per-test time limits) and `cargo xtask clean-check` (tests on a simulated clean machine).
+- `crates/ide-dap`: the debug adapter client (`lldb-dap`) and what Rust needs on top of it. No UI. It uses `ide-lsp` for frames and processes.
+- `xtask`: `cargo install-ide` / `cargo uninstall-ide`, `cargo xtask test-tools` (pinned test tools), `cargo xtask test` (the full suite, one run at a time), `cargo xtask nextest` (tests with per-test time limits), `cargo xtask clean-check` (tests on a simulated clean machine) and `cargo xtask debug-smoke` (the debugger with the real `lldb-dap`; run it after a debugger change).
 
-`ide-git`, `ide-ts` and `ide-lsp` never depend on egui. Library crates never depend on `app`. egui and eframe come only from `[workspace.dependencies]` (`egui.workspace = true`). Never add a second egui version.
+`ide-git`, `ide-ts`, `ide-lsp` and `ide-dap` never depend on egui. Library crates never depend on `app`. egui and eframe come only from `[workspace.dependencies]` (`egui.workspace = true`). Never add a second egui version.
 
 ## Global rules
 
@@ -60,7 +61,7 @@ Open work is in `docs/backlog.md`, one line per task.
 
 - Positions at every crate API are 0-based lines and 0-based columns in chars. Wire formats differ (tsserver is 1-based with UTF-16 offsets, LSP uses UTF-16 columns). Each crate converts in one place. `ide-term`'s `open_path` is the exception: it is 1-based as printed, so the app subtracts 1.
 - Paths are canonical (`/var` becomes `/private/var`, symlinked workspace packages become their real path). Servers report real paths. Tabs are keyed by canonical path. Canonicalize on a worker, never on the UI thread, and through `dunce::canonicalize` or `ide_lsp::canonical`, never `std::fs::canonicalize` (`\\?\` on Windows).
-- Library calls into `ide-git`, `ide-ts` and `ide-lsp` block. Call them only from worker threads.
+- Library calls into `ide-git`, `ide-ts`, `ide-lsp` and `ide-dap` block. Call them only from worker threads.
 
 ## Done means
 

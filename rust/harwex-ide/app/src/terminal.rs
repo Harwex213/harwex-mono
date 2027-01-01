@@ -895,7 +895,7 @@ pub fn tool_window(s: &mut AppState, ui: &mut Ui) {
 
 /// Opens a Cmd+clicked URL in the default browser. `open` can take a moment, so it runs on a
 /// worker. A terminal program controls OSC 8 URIs, so only http, https, file and mailto pass.
-fn open_url(s: &mut AppState, url: String) {
+pub(crate) fn open_url(s: &mut AppState, url: String) {
     if !ide_term::is_openable_url(&url) {
         return;
     }

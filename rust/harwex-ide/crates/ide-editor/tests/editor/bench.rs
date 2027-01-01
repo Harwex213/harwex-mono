@@ -305,6 +305,69 @@ fn bench_10k_problems() {
     }
 }
 
+/// The debugger's layer (task 131) on a 100k-line file: 1000 breakpoints, run icons, the
+/// execution line and a hint on every line. Every frame costs the visible lines; typing and
+/// Enter also move the breakpoints.
+#[test]
+fn bench_debug_layer() {
+    use ide_editor::{BreakpointLook, ExecutionLine};
+    let text: String = generate().split_inclusive('\n').take(LINES / 2).collect();
+    let mut doc = Document::from_text(&text, Language::TypeScript);
+    doc.wait_syntax();
+    let lines = doc.line_count();
+    let mut state = EditorState::new();
+    state.request_focus();
+    let mut breakpoints: Vec<(usize, BreakpointLook)> = (0..1000).map(|i| (i * 100 + 6, BreakpointLook::default())).collect();
+    let runs: Vec<usize> = (0..lines / 10).map(|i| i * 10 + 5).collect();
+    let hints: Vec<(usize, String)> = (0..lines).map(|l| (l, format!("x: {l}   label: \"item-{l}\""))).collect();
+    let mid = lines / 2;
+    let ctx = egui::Context::default();
+    let mut run = |doc: &mut Document, state: &mut EditorState, events: Vec<Event>| -> Duration {
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1400.0, 900.0))), events, ..Default::default() };
+        let version = doc.version();
+        let t = Instant::now();
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                let execution = Some(ExecutionLine { line: mid, top_frame: true });
+                EditorView::new(doc, state).breakpoints(&breakpoints).run_lines(&runs).line_hints(&hints).execution_line(execution).debuggable(true).show(ui);
+            });
+        });
+        assert!(doc.shift_lines(version, &mut breakpoints, |b| &mut b.0).is_some());
+        t.elapsed()
+    };
+    let avg = |v: &[Duration]| v.iter().sum::<Duration>() / v.len() as u32;
+    state.reveal(Position::new(mid, 4));
+    for _ in 0..3 {
+        run(&mut doc, &mut state, vec![]);
+    }
+    let steady: Vec<Duration> = (0..50).map(|_| run(&mut doc, &mut state, vec![])).collect();
+    let jumps: Vec<Duration> = (0..50)
+        .map(|i| {
+            state.reveal(Position::new((i * 3_919) % lines, 0));
+            run(&mut doc, &mut state, vec![])
+        })
+        .collect();
+    state.reveal(Position::new(mid, 4));
+    run(&mut doc, &mut state, vec![]);
+    let typing: Vec<Duration> = (0..100).map(|_| run(&mut doc, &mut state, vec![Event::Text("x".into())])).collect();
+    let enter: Vec<Duration> = (0..100).map(|_| run(&mut doc, &mut state, vec![key(egui::Key::Enter, egui::Modifiers::NONE)])).collect();
+    assert_eq!(breakpoints.len(), 1000);
+    assert_eq!(breakpoints[999].0, 999 * 100 + 6 + 100, "Enter moved the breakpoints below");
+    println!(
+        "debug layer: steady {:.3} ms, jump-scroll {:.3} ms, typing {:.3} ms, Enter {:.3} ms",
+        ms(avg(&steady)),
+        ms(avg(&jumps)),
+        ms(avg(&typing)),
+        ms(avg(&enter))
+    );
+    if !cfg!(debug_assertions) {
+        assert!(avg(&steady) < Duration::from_millis(4), "steady frame with the debug layer too slow");
+        assert!(avg(&jumps) < Duration::from_millis(12), "jump frame with the debug layer too slow");
+        assert!(avg(&typing) < Duration::from_millis(8), "typing frame with the debug layer too slow");
+        assert!(avg(&enter) < Duration::from_millis(8), "Enter frame with the debug layer too slow");
+    }
+}
+
 /// Identifier under the caret on the 200k-line file (task 091): the search runs on a worker,
 /// so caret moves and typing in an identifier keep the frame budgets, and the steady frame with
 /// 2000 painted occurrences and scrollbar marks stays under 4 ms.

@@ -130,6 +130,8 @@ mod tests {
         assert_eq!(path_without(r"C:\y", r"C:\x\bin"), None);
     }
 
+    /// Only Windows splits a path at a backslash.
+    #[cfg(windows)]
     #[test]
     fn default_locations_are_per_user() {
         let home = Path::new(r"C:\Users\u");

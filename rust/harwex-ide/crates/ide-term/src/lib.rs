@@ -38,6 +38,8 @@ use alacritty_terminal::index::{Column, Line};
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Term, TermMode};
 use alacritty_terminal::vte::ansi::{self, Handler};
+#[cfg(unix)]
+use portable_pty::SlavePty;
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 
 /// Bytes the parser feeds to the emulator before it releases the lock so the UI can draw.
@@ -126,6 +128,9 @@ pub struct SpawnOptions {
     pub rows: u16,
     /// Scrollback lines kept above the screen.
     pub scrollback: usize,
+    /// More folders that relative paths in the output may start from, after the working
+    /// directory. Rust prints paths from the workspace root, but runs tests in the package.
+    pub link_dirs: Vec<PathBuf>,
 }
 
 impl SpawnOptions {
@@ -137,6 +142,7 @@ impl SpawnOptions {
             cols: 80,
             rows: 24,
             scrollback: 10_000,
+            link_dirs: Vec::new(),
         }
     }
 }
@@ -146,10 +152,17 @@ pub struct Terminal {
     pub(crate) events: Arc<EventState>,
     pub(crate) io: Arc<IoState>,
     master: Box<dyn MasterPty + Send>,
-    /// `None` only inside `drop`, which hands the child to a reaper thread.
+    /// `None` for `open_pty`, and inside `drop`, which hands the child to a reaper thread.
     child: Mutex<Option<Box<dyn Child + Send + Sync>>>,
+    /// Our own handle of the slave side, held only by `open_pty` terminals until `finish`.
+    #[cfg(unix)]
+    slave: Mutex<Option<Box<dyn SlavePty + Send>>>,
+    /// Whether this terminal started a child. Without one it lives as long as its PTY.
+    has_child: bool,
     writer: Sender<Vec<u8>>,
     cwd: PathBuf,
+    link_dirs: Vec<PathBuf>,
+    ctx: egui::Context,
     program_name: String,
     killed: bool,
     pub(crate) size: GridSize,
@@ -185,22 +198,14 @@ impl Terminal {
     }
 
     pub fn spawn_with(options: SpawnOptions, ctx: egui::Context) -> std::io::Result<Terminal> {
-        let pty_size = PtySize {
-            rows: options.rows.max(1),
-            cols: options.cols.max(2),
-            pixel_width: 0,
-            pixel_height: 0,
-        };
+        let pty_size = initial_size(&options);
         let pair = native_pty_system().openpty(pty_size).map_err(io_err)?;
 
         let argv = options
             .command
             .clone()
             .unwrap_or_else(default_argv);
-        let program_name = Path::new(&argv[0])
-            .file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_else(|| argv[0].clone());
+        let program_name = program_name(&argv[0]);
         let mut cmd = CommandBuilder::from_argv(argv.iter().map(Into::into).collect());
         cmd.cwd(&options.cwd);
         cmd.env("TERM", "xterm-256color");
@@ -220,9 +225,65 @@ impl Terminal {
         let child = pair.slave.spawn_command(cmd).map_err(io_err)?;
         // The master only sees EOF when every slave handle is closed, so ours must go now.
         drop(pair.slave);
+        Self::attach(pair.master, Some(child), program_name, pty_size, options, ctx)
+    }
 
-        let reader = pair.master.try_clone_reader().map_err(io_err)?;
-        let pty_writer = pair.master.take_writer().map_err(io_err)?;
+    /// A terminal without a child, and the path of its tty. A debugger starts the program and
+    /// connects it to that path, so the program sees a real terminal.
+    ///
+    /// The terminal keeps the tty open itself. Otherwise the reader would see the end of the
+    /// output before the program opens the tty. Call [`Terminal::finish`] when the program has
+    /// ended. `options.command` only names the terminal; `options.env` is not used.
+    #[cfg(unix)]
+    pub fn open_pty(options: SpawnOptions, ctx: egui::Context) -> std::io::Result<(Terminal, PathBuf)> {
+        let pty_size = initial_size(&options);
+        let pair = native_pty_system().openpty(pty_size).map_err(io_err)?;
+        let tty = pair.master.tty_name().ok_or_else(|| io_err("the pty has no tty name"))?;
+        if let Some(fd) = pair.master.as_raw_fd() {
+            erase_whole_characters(fd);
+        }
+        let name = options
+            .command
+            .as_ref()
+            .and_then(|argv| argv.first())
+            .map_or_else(|| "program".to_string(), |program| program_name(program));
+        let mut terminal = Self::attach(pair.master, None, name, pty_size, options, ctx)?;
+        terminal.slave = Mutex::new(Some(pair.slave));
+        Ok((terminal, tty))
+    }
+
+    /// ConPTY has no tty path that another process could open.
+    #[cfg(not(unix))]
+    pub fn open_pty(_options: SpawnOptions, _ctx: egui::Context) -> std::io::Result<(Terminal, PathBuf)> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::Unsupported,
+            "a terminal without a child needs a unix pty",
+        ))
+    }
+
+    /// Closes our handle of the tty (`open_pty`). The terminal ends once the program has closed
+    /// the tty too; all output up to then still arrives. Idempotent, and it does nothing for a
+    /// terminal that has a child.
+    pub fn finish(&self) {
+        #[cfg(unix)]
+        if let Some(slave) = self.slave.lock().unwrap().take() {
+            // The last close of a tty waits until its output is read, so it must not run on the
+            // UI thread. If the thread cannot start, the closure is dropped and closes it here.
+            let _ = std::thread::Builder::new().name("ide-term-finish".into()).spawn(move || drop(slave));
+        }
+    }
+
+    /// Starts the I/O threads on an open PTY.
+    fn attach(
+        master: Box<dyn MasterPty + Send>,
+        child: Option<Box<dyn Child + Send + Sync>>,
+        program_name: String,
+        pty_size: PtySize,
+        options: SpawnOptions,
+        ctx: egui::Context,
+    ) -> std::io::Result<Terminal> {
+        let reader = master.try_clone_reader().map_err(io_err)?;
+        let pty_writer = master.take_writer().map_err(io_err)?;
 
         let (write_tx, write_rx) = mpsc::channel::<Vec<u8>>();
         let size = GridSize {
@@ -263,6 +324,7 @@ impl Terminal {
         {
             let emulator = emulator.clone();
             let io = io.clone();
+            let ctx = ctx.clone();
             std::thread::Builder::new()
                 .name("ide-term-parser".into())
                 .spawn(move || parse_loop(chunk_rx, emulator, io, ctx))?;
@@ -275,10 +337,15 @@ impl Terminal {
             emulator,
             events,
             io,
-            master: pair.master,
-            child: Mutex::new(Some(child)),
+            master,
+            has_child: child.is_some(),
+            child: Mutex::new(child),
+            #[cfg(unix)]
+            slave: Mutex::new(None),
             writer: write_tx,
             cwd: options.cwd,
+            link_dirs: options.link_dirs,
+            ctx,
             program_name,
             killed: false,
             size,
@@ -301,13 +368,18 @@ impl Terminal {
         if self.killed || !self.io.alive.load(Ordering::Acquire) {
             return false;
         }
+        if !self.has_child {
+            return true;
+        }
         matches!(self.child.lock().unwrap().as_mut().map(|c| c.try_wait()), Some(Ok(None)))
     }
 
-    /// Sends SIGHUP to the child, like closing a terminal window. Idempotent.
+    /// Sends SIGHUP to the child, like closing a terminal window. Idempotent. An `open_pty`
+    /// terminal has no child: it only closes its tty, and the debugger stops the program.
     pub fn kill(&mut self) {
         if !self.killed {
             self.killed = true;
+            self.finish();
             // A reaped shell's pid may belong to another process by now: no SIGHUP for it.
             if let Some(c) = self.child.lock().unwrap().as_mut() {
                 if !matches!(c.try_wait(), Ok(Some(_))) {
@@ -317,13 +389,32 @@ impl Terminal {
         }
     }
 
+    /// How the child ended. `None` while it runs, and always without a child. A signal counts as
+    /// a failure (code 1).
+    pub fn exit_code(&self) -> Option<u32> {
+        match self.child.lock().unwrap().as_mut()?.try_wait() {
+            Ok(Some(status)) => Some(status.exit_code()),
+            _ => None,
+        }
+    }
+
+    /// A handle that prints into the terminal from any thread.
+    pub fn printer(&self) -> Printer {
+        Printer { emulator: self.emulator.clone(), io: self.io.clone(), ctx: self.ctx.clone() }
+    }
+
+    /// The folders that relative paths in the output may start from (`SpawnOptions::link_dirs`).
+    pub(crate) fn link_dirs(&self) -> &[PathBuf] {
+        &self.link_dirs
+    }
+
     /// The directory the terminal was started in.
     pub fn cwd(&self) -> &Path {
         &self.cwd
     }
 
-    /// The pid of the shell this terminal started. The app's memory indicator leaves this
-    /// process and its whole subtree out of its total.
+    /// The pid of the shell this terminal started, `None` without a child (`open_pty`). The
+    /// app's memory indicator leaves this process and its whole subtree out of its total.
     pub fn process_id(&self) -> Option<u32> {
         self.child.lock().unwrap().as_ref().and_then(|c| c.process_id())
     }
@@ -432,6 +523,26 @@ impl Terminal {
         out
     }
 
+    /// The last `rows` rows with the scrollback, whatever the view shows. Rows that only wrap a
+    /// long line are joined.
+    pub fn tail_text(&self, rows: usize) -> String {
+        let term = self.emulator.lock();
+        let grid = term.grid();
+        let last = grid.screen_lines() as i32 - 1;
+        let first = (last + 1 - rows as i32).max(-(grid.history_size() as i32));
+        let mut out = String::new();
+        for row in first..=last {
+            let line = &grid[Line(row)];
+            let wraps = grid.columns() > 0 && line[Column(grid.columns() - 1)].flags.contains(alacritty_terminal::term::cell::Flags::WRAPLINE);
+            let text: String = (0..grid.columns()).map(|c| line[Column(c)].c).map(|c| if c == '\t' { ' ' } else { c }).collect();
+            out.push_str(if wraps { &text } else { text.trim_end() });
+            if !wraps {
+                out.push('\n');
+            }
+        }
+        out
+    }
+
     /// Total bytes the emulator has parsed, for throughput measurements.
     pub fn bytes_processed(&self) -> u64 {
         self.io.bytes.load(Ordering::Relaxed)
@@ -458,6 +569,30 @@ impl Terminal {
     }
 }
 
+/// Prints text of the host app into a terminal, as if the program had written it. The build
+/// output of a debugged program goes this way: it comes from a pipe, not from the tty.
+///
+/// The text has a parser of its own, so it must not arrive between two halves of an escape
+/// sequence of the program. Print before the program starts or after it has ended.
+#[derive(Clone)]
+pub struct Printer {
+    emulator: Arc<FairMutex<Emulator>>,
+    io: Arc<IoState>,
+    ctx: egui::Context,
+}
+
+impl Printer {
+    /// Colors and other escape sequences work. `\n` starts a new line.
+    pub fn print(&self, text: &str) {
+        let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+        let mut parser: ansi::Processor = ansi::Processor::new();
+        parser.advance(&mut *self.emulator.lock(), text.as_bytes());
+        if !self.io.dirty.swap(true, Ordering::AcqRel) {
+            self.ctx.request_repaint();
+        }
+    }
+}
+
 impl Drop for Terminal {
     fn drop(&mut self) {
         self.kill();
@@ -472,6 +607,37 @@ impl Drop for Terminal {
         let _ = std::thread::Builder::new().name("ide-term-reaper".into()).spawn(move || {
             let _ = child.wait();
         });
+    }
+}
+
+fn initial_size(options: &SpawnOptions) -> PtySize {
+    PtySize {
+        rows: options.rows.max(1),
+        cols: options.cols.max(2),
+        pixel_width: 0,
+        pixel_height: 0,
+    }
+}
+
+fn program_name(program: &str) -> String {
+    Path::new(program)
+        .file_name()
+        .map_or_else(|| program.to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+/// Makes Backspace erase a whole UTF-8 character while the program reads a line. A shell edits
+/// its line itself, but a debugged program uses the tty's own editing, which by default erases
+/// one byte and leaves half a letter.
+#[cfg(unix)]
+fn erase_whole_characters(fd: std::os::fd::RawFd) {
+    // SAFETY: both calls get an open descriptor and a termios that lives through the call; a
+    // failed tcgetattr leaves the settings untouched.
+    unsafe {
+        let mut termios: libc::termios = std::mem::zeroed();
+        if libc::tcgetattr(fd, &mut termios) == 0 {
+            termios.c_iflag |= libc::IUTF8;
+            libc::tcsetattr(fd, libc::TCSANOW, &termios);
+        }
     }
 }
 
@@ -687,6 +853,16 @@ mod tests {
         }
     }
 
+    #[test]
+    fn tail_text_has_the_scrollback_and_whole_lines() {
+        let long = "x".repeat(200);
+        let term = Terminal::spawn_with(sh(&format!("echo {long}; for i in $(seq 1 80); do echo line $i; done; echo end")), egui::Context::default()).unwrap();
+        wait_for(&term, |text| text.contains("end"));
+        let text = term.tail_text(400);
+        assert!(text.contains(&format!("{long}\nline 1\n")) && text.contains("line 80\nend\n"), "{text}");
+        assert!(!term.tail_text(30).contains("line 1\n"));
+    }
+
     fn sh(script: &str) -> SpawnOptions {
         let mut options = SpawnOptions::new(&std::env::temp_dir());
         options.command = Some(vec!["/bin/sh".into(), "-c".into(), script.into()]);
@@ -765,6 +941,135 @@ mod tests {
         assert!(term.emulator.lock().grid().history_size() > 0);
         term.clear();
         assert_eq!(term.emulator.lock().grid().history_size(), 0);
+    }
+
+    /// Runs `script` with its stdio on `tty`, the way a debugger starts a program: the program
+    /// opens the path, and nothing makes it the terminal's child.
+    fn run_on(tty: &Path, script: &str) -> std::process::Child {
+        let open = || std::fs::OpenOptions::new().read(true).write(true).open(tty).unwrap();
+        std::process::Command::new("/bin/sh")
+            .args(["-c", script])
+            .stdin(open())
+            .stdout(open())
+            .stderr(open())
+            .spawn()
+            .unwrap()
+    }
+
+    fn wait_dead(term: &Terminal) {
+        let start = Instant::now();
+        while term.is_alive() {
+            assert!(start.elapsed() < Duration::from_secs(10), "the terminal never ended");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn open_pty_shows_what_a_program_writes_to_the_tty() {
+        let (term, tty) = Terminal::open_pty(SpawnOptions::new(&std::env::temp_dir()), egui::Context::default()).unwrap();
+        assert!(tty.is_absolute() && tty.exists(), "{tty:?}");
+        assert!(term.is_alive(), "alive before any program opens the tty");
+        assert_eq!(term.process_id(), None);
+        assert_eq!(term.current_dir(), None);
+        assert_eq!(term.title(), "program");
+        // Two programs in a row: the first one closing the tty must not end the terminal.
+        assert!(run_on(&tty, "echo 'Привет, ж → 漢字'; echo second line").wait().unwrap().success());
+        let text = wait_for(&term, |t| t.contains("second line"));
+        let lines: Vec<&str> = text.lines().take(2).collect();
+        // A wide char takes two cells, and the second one reads as a space.
+        assert_eq!(lines, ["Привет, ж → 漢 字", "second line"], "screen was:\n{text}");
+        assert!(run_on(&tty, "test -t 0 && test -t 1 && echo is-a-tty").wait().unwrap().success());
+        let text = wait_for(&term, |t| t.contains("is-a-tty"));
+        assert!(text.contains("is-a-tty"), "screen was:\n{text}");
+        assert!(term.is_alive());
+    }
+
+    #[test]
+    fn printed_text_shows_next_to_the_program_output() {
+        let (term, _tty) = Terminal::open_pty(SpawnOptions::new(&std::env::temp_dir()), egui::Context::default()).unwrap();
+        let printer = term.printer();
+        std::thread::spawn(move || printer.print("one\n\x1b[1;31mtwo\x1b[0m\r\n")).join().unwrap();
+        assert!(term.screen_text().starts_with("one\ntwo\n"), "screen was:\n{}", term.screen_text());
+        assert_eq!(term.exit_code(), None, "a terminal without a child has no exit code");
+    }
+
+    #[test]
+    fn exit_code_of_the_child() {
+        let mut options = SpawnOptions::new(&std::env::temp_dir());
+        options.command = Some(vec!["/bin/sh".into(), "-c".into(), "exit 3".into()]);
+        let term = Terminal::spawn_with(options, egui::Context::default()).unwrap();
+        let start = Instant::now();
+        while term.exit_code().is_none() && start.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(term.exit_code(), Some(3));
+    }
+
+    #[test]
+    fn open_pty_input_reaches_the_program_and_backspace_erases_a_letter() {
+        let (term, tty) = Terminal::open_pty(SpawnOptions::new(&std::env::temp_dir()), egui::Context::default()).unwrap();
+        let mut program = run_on(&tty, r#"echo ready; read x; echo "got:$x.""#);
+        wait_for(&term, |t| t.contains("ready"));
+        term.write("жы\x7f\r");
+        let text = wait_for(&term, |t| t.contains("got:"));
+        assert!(text.contains("got:ж."), "screen was:\n{text}");
+        assert!(program.wait().unwrap().success());
+    }
+
+    #[test]
+    fn open_pty_resize_reaches_the_tty() {
+        let (mut term, tty) = Terminal::open_pty(SpawnOptions::new(&std::env::temp_dir()), egui::Context::default()).unwrap();
+        assert!(run_on(&tty, "stty size").wait().unwrap().success());
+        let text = wait_for(&term, |t| t.contains("24 80"));
+        assert!(text.contains("24 80"), "screen was:\n{text}");
+        term.resize(120, 40, 16, 32);
+        assert_eq!(term.grid_size(), (120, 40));
+        assert!(run_on(&tty, "stty size").wait().unwrap().success());
+        let text = wait_for(&term, |t| t.contains("40 120"));
+        assert!(text.contains("40 120"), "screen was:\n{text}");
+    }
+
+    #[test]
+    fn finish_ends_the_terminal_after_the_last_output() {
+        let (term, tty) = Terminal::open_pty(SpawnOptions::new(&std::env::temp_dir()), egui::Context::default()).unwrap();
+        let mut program = run_on(&tty, "echo one; read x; seq 1 500; echo last");
+        wait_for(&term, |t| t.contains("one"));
+        // The program still holds the tty, so its later output must arrive.
+        term.finish();
+        term.finish();
+        assert!(term.is_alive(), "alive while the program holds the tty");
+        term.write("\r");
+        assert!(program.wait().unwrap().success());
+        wait_dead(&term);
+        let text = term.screen_text();
+        assert!(text.contains("last") && text.contains("[Process completed]"), "screen was:\n{text}");
+    }
+
+    #[test]
+    fn kill_without_a_child_ends_the_terminal() {
+        let (mut term, tty) = Terminal::open_pty(SpawnOptions::new(&std::env::temp_dir()), egui::Context::default()).unwrap();
+        run_on(&tty, "echo hi").wait().unwrap();
+        wait_for(&term, |t| t.contains("hi"));
+        term.kill();
+        assert!(!term.is_alive());
+        term.kill();
+        // Nobody holds the tty any more, so the reader thread ends too.
+        let start = Instant::now();
+        while term.io.alive.load(Ordering::Acquire) {
+            assert!(start.elapsed() < Duration::from_secs(10), "the reader never ended");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn finish_leaves_a_terminal_with_a_child_alone() {
+        let term = Terminal::spawn_with(sh("echo ready; read x; echo got:$x"), egui::Context::default()).unwrap();
+        wait_for(&term, |t| t.contains("ready"));
+        term.finish();
+        assert!(term.is_alive());
+        term.write("abc\r");
+        let text = wait_for(&term, |t| t.contains("got:abc"));
+        assert!(text.contains("got:abc"), "screen was:\n{text}");
     }
 
     /// `cargo test -p ide-term --release -- --ignored --nocapture throughput`

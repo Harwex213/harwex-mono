@@ -93,6 +93,19 @@ pub fn hide_console(cmd: &mut std::process::Command) {
     let _ = cmd;
 }
 
+/// SIGINT to the process group of `pid`, like Ctrl+C in a terminal. Does nothing on Windows,
+/// where only the console itself can send it.
+pub fn interrupt_group(pid: u32) {
+    #[cfg(unix)]
+    // SAFETY: as in `kill_group`.
+    unsafe {
+        const SIGINT: i32 = 2;
+        kill(-(pid as i32), SIGINT);
+    }
+    #[cfg(not(unix))]
+    let _ = pid;
+}
+
 /// Kills `pid` together with every process it started: its process group on unix (the
 /// child must have been started with `process_group(0)`), its descendants on Windows.
 pub fn kill_tree(pid: u32) {

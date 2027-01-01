@@ -7,6 +7,7 @@
 mod bench;
 mod caret;
 mod click;
+mod debug;
 mod document;
 mod find;
 mod folds;
